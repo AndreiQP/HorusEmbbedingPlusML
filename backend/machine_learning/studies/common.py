@@ -12,7 +12,7 @@ import pandas as pd
 
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
-RESULTS_ROOT = BACKEND_ROOT / "experiment_results"
+RESULTS_ROOT = Path(os.environ.get("HORUS_EXPERIMENT_ROOT", BACKEND_ROOT / "experiment_results"))
 TRANSFORMER_STUDIES = RESULTS_ROOT / "transformer" / "studies"
 UNSUPERVISED_STUDIES = RESULTS_ROOT / "unsupervised" / "studies"
 DEFAULT_FRACTIONS = (0.05, 0.10, 0.25, 0.50, 0.75, 1.00)

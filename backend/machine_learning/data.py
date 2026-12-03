@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_DATASETS_ROOT = os.path.join(_BACKEND_DIR, 'datasets')
+_DATASETS_ROOT = os.environ.get('HORUS_DATASETS_ROOT', os.path.join(_BACKEND_DIR, 'datasets'))
 
 try:
     from config import EMBEDDERS
@@ -62,7 +62,7 @@ def _load_parquet(path: str, with_augmented: bool = True) -> pd.DataFrame:
     if not os.path.exists(path):
         raise FileNotFoundError(f"Parquet não encontrado: {path}")
     df = pd.read_parquet(path)
-    if not with_augmented and "origin" in df.columns:
+    if not with_augmented and "origin" in df.columns and not os.environ.get("HORUS_BGE_V2_ROOT"):
         df = df[df["origin"] == "external"].reset_index(drop=True)
         print(f"  [data] Filtro sem augmentação -> {len(df)} amostras.")
     return df
@@ -150,7 +150,10 @@ def get_shared_split_indices(
     fingerprint = hashlib.sha256(
         "\n".join(f"{key}:{label_by_id[key]}" for key in sorted(label_by_id)).encode("utf-8")
     ).hexdigest()
-    manifest_dir = os.path.join(_BACKEND_DIR, "experiment_results", "protocol")
+    manifest_dir = os.path.join(
+        os.environ.get("HORUS_EXPERIMENT_ROOT", os.path.join(_BACKEND_DIR, "experiment_results")),
+        "protocol",
+    )
     manifest_path = os.path.join(manifest_dir, f"{family}_split_manifest.json")
 
     if os.path.exists(manifest_path):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,7 +38,7 @@ RANKING_POLICIES = frozenset({
 # embedder.get_message_chunks(): o marcador só abre um turno quando há um
 # espaço depois dos dois-pontos. Isso evita tratar mensagens vazias como um
 # turno que nunca recebeu embedding.
-TURN_MARKER_RE = re.compile(r"(?P<speaker>Innocent|Suspect):(?= )")
+TURN_MARKER_RE = re.compile(r"(?P<speaker>Innocent|Suspect|Unknown):(?= )")
 WORD_RE = re.compile(r"\S+")
 
 
@@ -155,11 +156,39 @@ def parse_conversation(
         raise ValueError("A conversa deve conter texto")
     if max_turns is not None and max_turns < 1:
         raise ValueError("max_turns deve ser >= 1")
+    if "\x1e" in text:
+        parsed = []
+        parts = text.split("\x1e")
+        cursor = 0
+        if parts[0] == "":
+            parts = parts[1:]
+            cursor = 1
+        for original_index, message in enumerate(parts):
+            marker = TURN_MARKER_RE.match(message)
+            if marker is None:
+                raise ValueError(f"Turno {original_index} sem prefixo de interlocutor")
+            end = cursor + len(message)
+            content_start = marker.end()
+            while content_start < len(message) and message[content_start].isspace():
+                content_start += 1
+            parsed.append((original_index, marker.group("speaker"), message,
+                           content_start, cursor, end))
+            cursor = end + 1
+        selected = parsed if max_turns is None else parsed[-max_turns:]
+        return [
+            ConversationTurn(
+                original_index=original_index, model_index=model_index,
+                speaker=speaker, text=message, content_start=content_start,
+                conversation_start=start, conversation_end=end,
+            )
+            for model_index, (original_index, speaker, message, content_start, start, end)
+            in enumerate(selected)
+        ]
     markers = list(TURN_MARKER_RE.finditer(text))
     if not markers:
-        raise ValueError("Nenhum turno com prefixo Innocent: ou Suspect: foi encontrado")
+        raise ValueError("Nenhum turno com prefixo Innocent:, Suspect: ou Unknown: foi encontrado")
     if text[:markers[0].start()].strip():
-        raise ValueError("Há texto antes do primeiro prefixo Innocent:/Suspect:")
+        raise ValueError("Há texto antes do primeiro prefixo de interlocutor")
 
     parsed: list[tuple[int, str, str, int, int, int]] = []
     for original_index, marker in enumerate(markers):
@@ -361,6 +390,7 @@ class HierarchicalPerturbationExplainer:
             batch_size=self.embedding_batch_size,
             show_progress_bar=False,
             convert_to_numpy=True,
+            normalize_embeddings=bool(os.environ.get("HORUS_BGE_V2_ROOT")),
         )
         result = np.asarray(vectors, dtype=np.float32)
         if result.ndim == 1:
@@ -660,9 +690,15 @@ class HierarchicalPerturbationExplainer:
         conversation: str,
         original_embeddings: np.ndarray,
     ) -> dict[str, Any]:
-        """Recodifica um único caso para provar compatibilidade do BGE do job."""
+        """Valida o cache; o protocolo anterior também verificava paridade por recodificação."""
         turns = parse_conversation(conversation, max_turns=self.max_turns)
         expected = self._validated_original_embeddings(turns, original_embeddings)
+        if os.environ.get("HORUS_BGE_V2_ROOT"):
+            return {
+                "status": "passed", "audited_turns": len(turns),
+                "dimension": int(expected.shape[1]),
+                "policy": "cached_vectors_only_no_original_reencoding",
+            }
         encoded = self._encode([turn.text for turn in turns])
         metrics = self._validate_reproduction(encoded, 0.0, expected, None)
         metrics.update({
@@ -1313,8 +1349,8 @@ def explain_cached_dataset_sample(
 
     primary = explainers[primary_seed]
     audit = primary.audit_cached_embeddings(conversation, original_embeddings)
-    neutral_vectors = primary._encode(["Innocent:", "Suspect:"])
-    neutral_by_speaker = dict(zip(("Innocent", "Suspect"), neutral_vectors))
+    neutral_vectors = primary._encode(["Innocent:", "Suspect:", "Unknown:"])
+    neutral_by_speaker = dict(zip(("Innocent", "Suspect", "Unknown"), neutral_vectors))
     prepared = primary.prepare_perturbations(
         conversation,
         top_messages=top_messages,

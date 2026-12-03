@@ -45,8 +45,20 @@ from .hierarchical_perturbation import (
 HIERARCHICAL_EXPLAINABILITY_ROOT = TRANSFORMER_STUDIES / "hierarchical_explainability"
 STUDY_SCHEMA_VERSION = 2
 DEFAULT_SEEDS = (42, 52, 62)
-EXPECTED_SPLIT_COUNTS = {"test_internal": 1390, "validation": 1083}
+EXPECTED_SPLIT_COUNTS = {} if os.environ.get("HORUS_BGE_V2_ROOT") else {"test_internal": 1390, "validation": 1083}
 MODEL_MAX_TURNS = 100
+
+
+def _expected_split_counts() -> dict[str, int]:
+    if not os.environ.get("HORUS_BGE_V2_ROOT"):
+        return EXPECTED_SPLIT_COUNTS
+    root = Path(os.environ["HORUS_BGE_V2_ROOT"])
+    split_manifest = json.loads((root / "results/protocol/transformer_split_manifest.json").read_text(encoding="utf-8"))
+    dataset_manifest = json.loads((root / "dataset_manifest.json").read_text(encoding="utf-8"))
+    return {
+        "test_internal": len(split_manifest["test_ids"]),
+        "validation": int(dataset_manifest["validation"]["records"]),
+    }
 
 
 def _atomic_parquet(path: Path, frame: pd.DataFrame) -> None:
@@ -317,8 +329,9 @@ def build_global_inventory(
             })
     frame = pd.DataFrame(rows).sort_values(["split", "sample_id"]).reset_index(drop=True)
     observed_counts = frame.groupby("split")["sample_id"].nunique().to_dict()
+    expected_counts = _expected_split_counts()
     for split in splits:
-        expected = EXPECTED_SPLIT_COUNTS.get(split)
+        expected = expected_counts.get(split)
         if expected is not None and int(observed_counts.get(split, 0)) != expected:
             raise ReproductionError(
                 f"Cobertura inesperada em {split}: {observed_counts.get(split, 0)} != {expected}"
@@ -407,8 +420,8 @@ def run_global_shard(
     audit = primary.audit_cached_embeddings(
         text_by_id[ids[audit_index]], np.asarray(sequences[audit_index], dtype=np.float32)[-100:],
     )
-    neutral = primary._encode(["Innocent:", "Suspect:"])
-    neutral_by_speaker = dict(zip(("Innocent", "Suspect"), neutral))
+    neutral = primary._encode(["Innocent:", "Suspect:", "Unknown:"])
+    neutral_by_speaker = dict(zip(("Innocent", "Suspect", "Unknown"), neutral))
 
     conversations: list[dict[str, Any]] = []
     messages: list[dict[str, Any]] = []
@@ -669,7 +682,8 @@ def run_saturation_shard(
         raise ReproductionError(f"Rótulos do bundle desalinhados: split={split}")
 
     neutral_lookup = dict(zip(
-        ("Innocent", "Suspect"), explainer._encode(["Innocent:", "Suspect:"]),
+        ("Innocent", "Suspect", "Unknown"),
+        explainer._encode(["Innocent:", "Suspect:", "Unknown:"]),
     ))
     output: list[dict[str, Any]] = []
     conversation_rows: list[dict[str, Any]] = []

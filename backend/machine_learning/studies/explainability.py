@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -20,7 +22,7 @@ from .common import RESULTS_ROOT, TRANSFORMER_STUDIES, atomic_csv, atomic_json, 
 from .manifest import StudyManifest, load_study_manifest
 
 
-SPEAKER_RE = re.compile(r"(?=Innocent:\s|Suspect:\s)")
+SPEAKER_RE = re.compile(r"(?=Innocent:\s|Suspect:\s|Unknown:\s)")
 
 
 def _manifest(value: StudyManifest | str | Path | None) -> StudyManifest:
@@ -144,6 +146,12 @@ def _dataset(embedding: str, split: str):
 
 
 def _turns(text: str, expected: int) -> list[dict[str, Any]]:
+    if "\x1e" in text:
+        from .hierarchical_perturbation import parse_conversation
+        turns = parse_conversation(text, max_turns=100)
+        if len(turns) != expected:
+            raise ValueError(f"Alinhamento texto/embedding inválido: {len(turns)} turnos, {expected} vetores")
+        return [{"turn_index": turn.model_index, "speaker": turn.speaker} for turn in turns]
     chunks = [chunk.strip() for chunk in SPEAKER_RE.split(text) if chunk.strip()][-100:]
     if len(chunks) != expected:
         raise ValueError(f"Alinhamento texto/embedding inválido: {len(chunks)} turnos textuais, {expected} vetores")
@@ -310,7 +318,9 @@ def extract_transformer_head_attention(
             if sample_id in representatives:
                 stack = np.stack(attention_arrays)
                 atomic_npz(
-                    maps_dir / f"{sample_id.replace(':', '_')}.npz",
+                    maps_dir / (f"{hashlib.sha256(sample_id.encode()).hexdigest()}.npz"
+                                if os.environ.get("HORUS_BGE_V2_ROOT")
+                                else f"{sample_id.replace(':', '_')}.npz"),
                     attention=stack, rollout=_rollout(attention_arrays),
                     turn_indices=np.arange(turns_count), speakers=np.asarray(speakers),
                     sample_id=np.asarray(sample_id),

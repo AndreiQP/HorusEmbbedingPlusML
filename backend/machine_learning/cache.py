@@ -40,7 +40,9 @@ import pandas as pd
 import numpy as np
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_EXPERIMENT_RESULTS_DIR = os.path.join(_BACKEND_DIR, "experiment_results")
+_EXPERIMENT_RESULTS_DIR = os.environ.get(
+    "HORUS_EXPERIMENT_ROOT", os.path.join(_BACKEND_DIR, "experiment_results")
+)
 
 
 def _exp_dir(strategy: str, run_id: str) -> str:

@@ -29,6 +29,7 @@ backend/experiment_results/**/*
 !backend/experiment_results/**/*.csv
 !backend/experiment_results/**/*.json
 !backend/experiment_results/**/*.npz
+backend/experiment_results/bge_new_dataset/
 
 # Caches de predição da estrutura anterior não entram no novo retrain.
 backend/experiment_results/unsupervised/embedding=*/predictions_*.npz

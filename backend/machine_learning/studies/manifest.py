@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,7 +40,8 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 def _transformer_candidates(source_hashes: dict[str, str]) -> list[dict[str, Any]]:
     candidates = []
-    for embedding in ("voyage", "bge", "openai"):
+    embeddings = ("bge",) if os.environ.get("HORUS_BGE_V2_ROOT") else ("voyage", "bge", "openai")
+    for embedding in embeddings:
         path = RESULTS_ROOT / "transformer" / "finalists" / embedding / "summary.json"
         summary = _read_json(path)
         source_hashes[str(path)] = sha256_file(path)

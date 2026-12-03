@@ -214,7 +214,8 @@ def _stable_ids(frame: pd.DataFrame) -> np.ndarray:
 
 def _source_parquet(dataset_name: str) -> Path:
     backend = Path(__file__).resolve().parents[2]
-    return backend / "datasets" / dataset_name / "processed" / "messages_transformer" / "bge_chunks.parquet"
+    datasets = Path(os.environ.get("HORUS_DATASETS_ROOT", backend / "datasets"))
+    return datasets / dataset_name / "processed" / "messages_transformer" / "bge_chunks.parquet"
 
 
 def load_source_frame(source_split: str) -> pd.DataFrame:
@@ -234,7 +235,7 @@ def load_source_frame(source_split: str) -> pd.DataFrame:
     if "origin" in available:
         columns.append("origin")
     frame = pd.read_parquet(path, columns=columns)
-    if source_split == "train" and "origin" in frame:
+    if source_split == "train" and "origin" in frame and not os.environ.get("HORUS_BGE_V2_ROOT"):
         frame = frame[frame.origin.eq("external")].reset_index(drop=True)
     frame = frame.copy()
     frame["sample_id"] = _stable_ids(frame)
@@ -304,7 +305,7 @@ def build_context_blocks(
     elif representation == "speaker_block_4":
         expected_size = 4
         groups = []
-        for speaker in ("Suspect", "Innocent"):
+        for speaker in ("Suspect", "Innocent", "Unknown"):
             speaker_turns = [turn for turn in turns if turn.speaker == speaker]
             groups.extend(
                 speaker_turns[start:start + 4]
@@ -394,6 +395,7 @@ def _encode_unique(encoder, texts: Sequence[str], batch_size: int = 64) -> dict[
         batch_size=batch_size,
         show_progress_bar=True,
         convert_to_numpy=True,
+        normalize_embeddings=bool(os.environ.get("HORUS_BGE_V2_ROOT")),
     ), dtype=np.float32)
     if vectors.shape != (len(unique), BGE_DIMENSION):
         raise ValueError(f"Shape BGE inválido: {vectors.shape}")
@@ -428,12 +430,22 @@ def build_context_embedding_cache(
                     and manifest.get("blocks_sha256") == sha256_file(metadata_path)
                 ):
                     continue
+            canonical_vectors = None
+            if representation == "canonical_message" and os.environ.get("HORUS_BGE_V2_ROOT"):
+                vector_frame = pd.read_parquet(
+                    _source_parquet("dataset_train" if source_split == "train" else "dataset_validation"),
+                    columns=["id", "text_embedded"],
+                )
+                canonical_vectors = dict(zip(vector_frame.id.astype(str), vector_frame.text_embedded))
+                if len(canonical_vectors) != len(source):
+                    raise ValueError("IDs dos vetores canônicos desalinhados")
             prepared: list[tuple[pd.Series, list[ContextBlock]]] = []
             texts: list[str] = []
             for row in source.itertuples(index=False):
                 blocks = build_context_blocks(row.text, representation)
                 prepared.append((row, blocks))
-                texts.extend(block.text for block in blocks)
+                if canonical_vectors is None:
+                    texts.extend(block.text for block in blocks)
                 texts.extend(block.neutral_text for block in blocks)
             lookup = _encode_unique(encoder, texts, batch_size=batch_size)
             sequence_rows: list[dict[str, Any]] = []
@@ -442,7 +454,16 @@ def build_context_embedding_cache(
                 token_counts, truncated, max_length = _token_metadata(
                     encoder, [block.text for block in blocks],
                 )
-                embeddings = np.stack([lookup[block.text] for block in blocks])
+                if canonical_vectors is None:
+                    embeddings = np.stack([lookup[block.text] for block in blocks])
+                else:
+                    original = np.stack([
+                        np.asarray(vector, dtype=np.float32)
+                        for vector in canonical_vectors[str(row.sample_id)]
+                    ])
+                    if original.shape != (len(parse_conversation(row.text, max_turns=None)), BGE_DIMENSION):
+                        raise ValueError(f"Vetores canônicos desalinhados: {row.sample_id}")
+                    embeddings = np.stack([original[block.message_original_indices[0]] for block in blocks])
                 neutral = np.stack([lookup[block.neutral_text] for block in blocks])
                 sequence_rows.append({
                     "sample_id": str(row.sample_id),
@@ -517,6 +538,16 @@ def train_context_transformer(
 
     if representation == "canonical_message":
         raise ValueError("canonical_message reutiliza os finalistas existentes")
+    config = dict(FINALIST_CONFIG)
+    if os.environ.get("HORUS_BGE_V2_ROOT"):
+        from .hierarchical_perturbation import _finalist_summary
+        winner = _finalist_summary()["configuration"]
+        config.update({key: winner[key] for key in (
+            "lr", "batch_size", "num_heads", "num_layers", "hidden_dim",
+            "dropout", "optimizer", "weight_decay",
+        )})
+    if os.environ.get("HORUS_BGE_V2_SMOKE_EPOCHS"):
+        config["max_epochs"] = int(os.environ["HORUS_BGE_V2_SMOKE_EPOCHS"])
     root = Path(output_root)
     destination = _context_model_dir(root, representation, seed)
     checkpoint = destination / "model.pth"
@@ -539,14 +570,14 @@ def train_context_transformer(
     split_indices = get_shared_split_indices("transformer", ids, labels, seed=42)
     train_dl, val_dl, test_dl, _, idx_val, idx_test = _make_dataloaders(
         sequences_array, labels,
-        batch_size=FINALIST_CONFIG["batch_size"],
+        batch_size=config["batch_size"],
         seed=42,
         return_indices=True,
         split_indices=split_indices,
     )
     external_dl = _make_single_dataloader(
         validation, validation_labels,
-        batch_size=FINALIST_CONFIG["batch_size"], shuffle=False,
+        batch_size=config["batch_size"], shuffle=False,
     )
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -555,22 +586,22 @@ def train_context_transformer(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = TransformerScamClassifier(
         BGE_DIMENSION,
-        num_heads=FINALIST_CONFIG["num_heads"],
-        num_layers=FINALIST_CONFIG["num_layers"],
-        hidden_dim=FINALIST_CONFIG["hidden_dim"],
-        dropout=FINALIST_CONFIG["dropout"],
+        num_heads=config["num_heads"],
+        num_layers=config["num_layers"],
+        hidden_dim=config["hidden_dim"],
+        dropout=config["dropout"],
     ).to(device)
     model, best_state, history = _train_transformer_loop(
         model, train_dl, val_dl,
-        FINALIST_CONFIG["max_epochs"], FINALIST_CONFIG["lr"], device,
-        optimizer_name=FINALIST_CONFIG["optimizer"],
-        weight_decay=FINALIST_CONFIG["weight_decay"],
-        patience=FINALIST_CONFIG["patience"],
-        min_delta=FINALIST_CONFIG["min_delta"],
-        scheduler_patience=FINALIST_CONFIG["scheduler_patience"],
-        min_lr=FINALIST_CONFIG["min_lr"],
-        mixed_precision=FINALIST_CONFIG["mixed_precision"],
-        gradient_clip=FINALIST_CONFIG["gradient_clip"],
+        config["max_epochs"], config["lr"], device,
+        optimizer_name=config["optimizer"],
+        weight_decay=config["weight_decay"],
+        patience=config["patience"],
+        min_delta=config["min_delta"],
+        scheduler_patience=config["scheduler_patience"],
+        min_lr=config["min_lr"],
+        mixed_precision=config["mixed_precision"],
+        gradient_clip=config["gradient_clip"],
     )
     model.load_state_dict(best_state)
     predictions = {}
@@ -585,7 +616,7 @@ def train_context_transformer(
             "predicted_label": y_pred.astype(int), "probability_scam": y_prob,
         })
     destination.mkdir(parents=True, exist_ok=True)
-    config = {**FINALIST_CONFIG, "representation": representation, "seed": int(seed)}
+    config = {**config, "representation": representation, "seed": int(seed)}
     torch.save({"state_dict": model.to("cpu").state_dict(), "config": config}, checkpoint)
     _atomic_parquet(destination / "history.parquet", history)
     metrics = {}
@@ -764,6 +795,7 @@ def explain_context_sequence(
             vectors = np.asarray(encoder.encode(
                 [row["perturbed_text"] for row in candidates], batch_size=64,
                 show_progress_bar=False, convert_to_numpy=True,
+                normalize_embeddings=bool(os.environ.get("HORUS_BGE_V2_ROOT")),
             ), dtype=np.float32)
             changed_logits, changed_probabilities = _infer_replacements(
                 model, original, [row["block_index"] for row in candidates], vectors, device,
@@ -1114,6 +1146,18 @@ def aggregate_context_results(
                 raise RuntimeError(
                     f"Cobertura desigual em {split}/{representation}: "
                     f"esperado={len(expected_ids)} observado={len(ids)}"
+                )
+        if os.environ.get("HORUS_BGE_V2_ROOT"):
+            run_root = Path(os.environ["HORUS_BGE_V2_ROOT"])
+            if split == "test_internal":
+                split_manifest = json.loads((run_root / "results/protocol/transformer_split_manifest.json").read_text(encoding="utf-8"))
+                required_ids = set(map(str, split_manifest["test_ids"]))
+            else:
+                required_ids = set(load_source_frame("validation").sample_id.astype(str))
+            if expected_ids != required_ids:
+                raise RuntimeError(
+                    f"Cobertura incompleta em {split}: "
+                    f"faltam={len(required_ids - expected_ids)}, extras={len(expected_ids - required_ids)}"
                 )
     paired_frames = []
     common_counts = {}

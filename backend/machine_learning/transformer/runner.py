@@ -415,7 +415,8 @@ TRANSFORMER_SEEDS = [42, 52, 62]
 
 def _transformer_results_path(*parts: str) -> str:
     backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.join(backend_dir, "experiment_results", "transformer", *parts)
+    root = os.environ.get("HORUS_EXPERIMENT_ROOT", os.path.join(backend_dir, "experiment_results"))
+    return os.path.join(root, "transformer", *parts)
 
 
 def _candidate_sort_key(row: dict) -> tuple:
