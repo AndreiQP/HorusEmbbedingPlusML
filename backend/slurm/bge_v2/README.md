@@ -61,6 +61,9 @@ oclusão, explicabilidade hierárquica, saturação, caches contextuais, seis
 representações retreinadas, janelas 4–8 e agregações. A execução mantém no
 máximo 8 jobs GPU simultâneos por etapa por padrão; `--max-parallel` ajusta
 esse limite. Todas as etapas GPU usam `env_gpu_final` e uma L40S por job.
+Use `--exclude-node dl-01` em `--smoke` e `--submit` enquanto o erro ECC dessa
+máquina não for resolvido. O preflight GPU registra nó, dispositivo, contadores
+ECC e executa uma multiplicação de matrizes antes da etapa principal.
 
 Os resultados agregados ficam em:
 

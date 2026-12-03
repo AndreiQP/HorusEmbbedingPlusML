@@ -26,7 +26,24 @@ CHECKPOINT_ROOT="$HORUS_EXPERIMENT_ROOT/transformer"
 HIER_ROOT="$HORUS_EXPERIMENT_ROOT/transformer/studies/hierarchical_explainability"
 CONTEXT_ROOT="$HIER_ROOT/context_blocks"
 
-python -c 'import torch; assert torch.cuda.is_available(), "CUDA indisponível"; print(torch.cuda.get_device_name())'
+python - <<'PY'
+import os
+import socket
+import subprocess
+import torch
+
+print(f"[gpu-preflight] node={socket.gethostname()} visible={os.environ.get('CUDA_VISIBLE_DEVICES')}", flush=True)
+subprocess.run([
+    "nvidia-smi", "--query-gpu=index,uuid,ecc.errors.uncorrected.volatile.total,ecc.errors.uncorrected.aggregate.total",
+    "--format=csv,noheader",
+], check=False)
+assert torch.cuda.is_available(), "CUDA indisponível"
+print(f"[gpu-preflight] device={torch.cuda.get_device_name()}", flush=True)
+probe = torch.ones((512, 512), device="cuda")
+_ = (probe @ probe).sum().item()
+torch.cuda.synchronize()
+print("[gpu-preflight] allocation and matrix multiplication passed", flush=True)
+PY
 REPRESENTATIONS=(canonical_message speaker_block_4 chronological_window_4 chronological_window_5 chronological_window_6 chronological_window_7 chronological_window_8)
 MODES=(frozen_probe retrained)
 SPLITS=(test_internal validation)

@@ -52,14 +52,36 @@ def run(production_root: Path, *, inside: bool = False) -> dict:
         raise FileExistsError(f"Smoke anterior pertence a outra origem: {complete}")
     if not inside:
         ids = {}
+        sample_manifest_path = smoke_root / "dataset_manifest.json"
+        sample_manifest = (
+            json.loads(sample_manifest_path.read_text(encoding="utf-8"))
+            if sample_manifest_path.is_file() else None
+        )
+        if sample_manifest is not None and any(
+            sample_manifest.get(split, {}).get("source_sha256") != source_hashes[split]
+            for split in ("train", "validation")
+        ):
+            raise ValueError("Amostra de smoke pertence a outra versão dos JSONs de origem")
         for split, count in (("train", 24), ("validation", 8)):
             folder = "dataset_train" if split == "train" else "dataset_validation"
             relative = f"datasets/{folder}/processed/messages_transformer/bge_chunks.parquet"
-            ids[split] = _sample_parquet(production_root / relative, smoke_root / relative, count)
-        _atomic_json(smoke_root / "dataset_manifest.json", {
-            split: {"records": len(sample_ids), "source_sha256": source_hashes[split]}
-            for split, sample_ids in ids.items()
-        })
+            sampled = smoke_root / relative
+            if sample_manifest is not None:
+                if not sampled.is_file() or sample_manifest[split].get("records") != 2 * count:
+                    raise ValueError(f"Amostra de smoke incompleta: {sampled}")
+                labels = pq.read_table(sampled, columns=["label"]).column("label").to_pylist()
+                if labels.count(0) != count or labels.count(1) != count:
+                    raise ValueError(f"Classes da amostra de smoke desalinhadas: {sampled}")
+                ids[split] = pq.read_table(sampled, columns=["id"]).column("id").to_pylist()
+            else:
+                if sampled.exists():
+                    raise FileExistsError(f"Amostra sem manifesto; inspecione antes de sobrescrever: {sampled}")
+                ids[split] = _sample_parquet(production_root / relative, sampled, count)
+        if sample_manifest is None:
+            _atomic_json(sample_manifest_path, {
+                split: {"records": len(sample_ids), "source_sha256": source_hashes[split]}
+                for split, sample_ids in ids.items()
+            })
         environment = os.environ.copy()
         environment["HORUS_BGE_V2_ROOT"] = str(smoke_root)
         environment["HORUS_DATASETS_ROOT"] = str(smoke_root / "datasets")

@@ -8,6 +8,7 @@ SOURCE_ROOT="$HOME/HorusDatasetPreparation/data/final"
 RUN_NAME="v1"
 SHARDS=32
 MAX_PARALLEL=8
+EXCLUDE_NODE=""
 MODE=plan
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -15,6 +16,7 @@ while [[ $# -gt 0 ]]; do
         --source-root) shift; SOURCE_ROOT="${1:?}" ;;
         --shards) shift; SHARDS="${1:?}" ;;
         --max-parallel) shift; MAX_PARALLEL="${1:?}" ;;
+        --exclude-node) shift; EXCLUDE_NODE="${1:?}" ;;
         --prepare) MODE=prepare ;;
         --smoke) MODE=smoke ;;
         --submit) MODE=submit ;;
@@ -26,6 +28,7 @@ done
 [[ "$RUN_NAME" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "--run-name inválido" >&2; exit 2; }
 [[ "$SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "--shards inválido" >&2; exit 2; }
 [[ "$MAX_PARALLEL" =~ ^[1-9][0-9]*$ ]] || { echo "--max-parallel inválido" >&2; exit 2; }
+[[ -z "$EXCLUDE_NODE" || "$EXCLUDE_NODE" =~ ^[A-Za-z0-9_,.-]+$ ]] || { echo "--exclude-node inválido" >&2; exit 2; }
 RUN_ROOT="$PROJECT_ROOT/backend/experiment_results/bge_new_dataset/$RUN_NAME"
 CPU="$SCRIPT_DIR/run_cpu.sbatch"
 GPU="$SCRIPT_DIR/run_gpu.sbatch"
@@ -39,6 +42,7 @@ if [[ "$MODE" == plan ]]; then
     echo "[headnode] heads: 6 GPUs; hierárquico: $((2 * SHARDS)) GPUs; saturação: $((2 * SHARDS)) GPUs"
     echo "[headnode] contexto: 14 cache + 18 treino + $((28 * SHARDS)) explicação GPUs"
     echo "[headnode] limite concorrente=$MAX_PARALLEL GPUs L40S; shards=$SHARDS"
+    [[ -n "$EXCLUDE_NODE" ]] && echo "[headnode] nós GPU excluídos=$EXCLUDE_NODE"
     echo "[headnode] use --prepare, depois --smoke, confira smoke/complete.json, então --submit"
     exit 0
 fi
@@ -56,6 +60,7 @@ submit_gpu() {
     local opts=(--parsable --job-name="bge2_$action" --array="0-$((count - 1))%$MAX_PARALLEL" \
         --export="$BASE,HORUS_ACTION=$action,HORUS_STAGE=$stage")
     [[ -n "$dependency" ]] && opts+=(--dependency="afterok:$dependency")
+    [[ -n "$EXCLUDE_NODE" ]] && opts+=(--exclude="$EXCLUDE_NODE")
     sbatch "${opts[@]}" "$GPU"
 }
 
