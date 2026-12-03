@@ -1,6 +1,8 @@
 #!/bin/bash
-#SBATCH --output=slurm_logs/bge_v2/%x_%j.out
-#SBATCH --error=slurm_logs/bge_v2/%x_%j.err
+#SBATCH --output=logs/%x-%j.out
+#SBATCH --error=logs/%x-%j.err
+#SBATCH --mail-user=a169194@dac.unicamp.br
+#SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --time=12:00:00
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G

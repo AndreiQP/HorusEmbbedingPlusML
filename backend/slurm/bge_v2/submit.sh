@@ -43,7 +43,8 @@ if [[ "$MODE" == plan ]]; then
     exit 0
 fi
 
-mkdir -p "$PROJECT_ROOT/slurm_logs/bge_v2"
+mkdir -p "$PROJECT_ROOT/logs"
+cd "$PROJECT_ROOT"
 submit_cpu() {
     local action="$1" dependency="${2:-}" stage="${3:-}"
     local opts=(--parsable --job-name="bge2_$action" --export="$BASE,HORUS_ACTION=$action,HORUS_STAGE=$stage,HORUS_SOURCE_ROOT=$SOURCE_ROOT")

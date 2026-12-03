@@ -29,10 +29,13 @@ bash backend/slurm/bge_v2/submit.sh --prepare --run-name v1
 A preparação CPU usa `env_py_3_12`, lê
 `~/HorusDatasetPreparation/data/final/{train,validation}.json` e produz Parquet,
 manifestos e auditoria. Espere o job de auditoria terminar com `COMPLETED`
-antes de continuar. Consulte `slurm_logs/bge_v2/` e os manifestos no novo
+antes de continuar. Consulte `logs/` e os manifestos no novo
 namespace. Se apenas um split terminou, a preparação reutiliza esse Parquet
 somente após verificar hashes e contagens. Saída parcial ou divergente exige
 inspeção; use outro `--run-name` para uma nova origem ou execução.
+
+Todos os jobs CPU/GPU gravam `logs/%x-%j.out` e `logs/%x-%j.err` e enviam
+notificações de início, fim e falha para `a169194@dac.unicamp.br`.
 
 ```bash
 # headnode; submetido explicitamente pelo usuário
