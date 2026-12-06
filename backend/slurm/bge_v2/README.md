@@ -77,3 +77,33 @@ Somente unidades textuais novas da explicabilidade (blocos, janelas, baselines
 e perturbações) passam pelo BGE. A representação `canonical_message` usa os
 vetores por mensagem do dataset. A API de produção continua apontando para o
 checkpoint atual.
+
+## Diagnóstico da influência das fontes de treino
+
+O estudo independente em `results/bge_v2/source_ablation/v1` retreina a configuração
+BGE finalista após retirar, somente do treino, cada uma das sete fontes
+`dataset_origin` e a dupla TeleAntiFraud + Fraud-R1. Para cada exclusão, três
+retiradas aleatórias com as mesmas contagens de Ham/Scam servem como controle.
+São 96 tarefas GPU nas seeds 42, 52 e 62; validação interna, teste interno e os
+5.257 exemplos de validação externa permanecem fixos. Os embeddings originais
+prontos são reutilizados. O estudo é diagnóstico e não altera o modelo da API.
+
+```bash
+# headnode, após commit/push no Windows e pull autorizado no headnode
+bash backend/slurm/bge_v2/submit_source_ablation.sh --dry-run --run-name v1
+bash backend/slurm/bge_v2/submit_source_ablation.sh --prepare --run-name v1
+# conferir o job de preparação e o manifesto antes de continuar
+bash backend/slurm/bge_v2/submit_source_ablation.sh --smoke --run-name v1
+# conferir smoke/complete.json e os logs antes do array completo
+bash backend/slurm/bge_v2/submit_source_ablation.sh --submit --run-name v1 --max-parallel 8
+```
+
+`--submit` agenda somente as tarefas sem `complete.json` válido e liga a coleta
+CPU ao novo array. Uma tarefa pronta só é reutilizada após verificar todos os
+checksums. Se um arquivo concluído divergir, a retomada para com erro, sem
+sobrescrevê-lo. Cada tarefa salva máscara, checkpoint, histórico, métricas e
+predições identificadas por amostra. A agregação gera `metrics.csv`,
+`comparison_by_seed.csv` e `comparison_summary.csv`, com checksums próprios.
+O notebook `backend/notebooks/bge_explainability.ipynb` lê esse cache e mostra
+progresso parcial quando a agregação ainda não estiver completa. Os jobs seguem
+os mesmos logs e e-mails da pipeline principal; `dl-01` permanece excluído.

@@ -23,6 +23,10 @@ HIER_ROOT="$HORUS_EXPERIMENT_ROOT/transformer/studies/hierarchical_explainabilit
 CONTEXT_ROOT="$HIER_ROOT/context_blocks"
 
 case "$ACTION" in
+    source-ablation-prepare|source-ablation-collect)
+        action=prepare
+        [[ "$ACTION" == source-ablation-collect ]] && action=collect
+        python -m machine_learning.bge_v2.source_ablation --run-root "$RUN_ROOT" "$action" ;;
     prepare)
         python -m machine_learning.bge_v2.dataset \
             --source-root "${HORUS_SOURCE_ROOT:?}" --run-root "$RUN_ROOT" ;;

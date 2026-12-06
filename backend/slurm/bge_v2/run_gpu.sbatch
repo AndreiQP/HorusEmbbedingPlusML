@@ -50,6 +50,10 @@ SPLITS=(test_internal validation)
 SEEDS=(42 52 62)
 
 case "$ACTION" in
+    source-ablation-smoke)
+        python -m machine_learning.bge_v2.source_ablation --run-root "$RUN_ROOT" smoke ;;
+    source-ablation-task)
+        python -m machine_learning.bge_v2.source_ablation --run-root "$RUN_ROOT" task --index "$TASK" ;;
     search)
         python -m machine_learning.bge_v2.pipeline --run-root "$RUN_ROOT" search-task \
             --stage "${HORUS_STAGE:?}" --index "$TASK" ;;
