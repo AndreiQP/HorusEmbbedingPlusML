@@ -246,6 +246,28 @@ def test_reproduction_gate_accepts_equal_vectors_and_rejects_mismatch():
         )
 
 
+def test_reproduction_gate_uses_probability_tolerance_for_cached_logit():
+    conversation = "Innocent: verdadeiro Suspect: fraude"
+    encoder = DummyEncoder()
+    vectors = encoder.encode([turn.text for turn in parse_conversation(conversation)])
+    explainer = HierarchicalPerturbationExplainer(_dummy_model(), encoder, device="cpu")
+    prepared = explainer.prepare_perturbations(
+        conversation, top_messages=2, max_ngram=1, original_embeddings=vectors,
+    )
+    baseline_probability = prepared.source_baseline_probability
+    nearby_probability = np.float32(baseline_probability + 1.5e-5)
+
+    result = explainer.explain_prepared(
+        prepared, expected_probability=float(nearby_probability),
+    )
+    assert result.metadata["reproduction"]["status"] == "passed"
+
+    with pytest.raises(ReproductionError, match="Probabilidade não reproduzida"):
+        explainer.explain_prepared(
+            prepared, expected_probability=baseline_probability + 0.01,
+        )
+
+
 def test_artifacts_include_full_span_table_and_stability(tmp_path):
     encoder = DummyEncoder()
     primary = HierarchicalPerturbationExplainer(

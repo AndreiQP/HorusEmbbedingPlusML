@@ -754,7 +754,11 @@ class HierarchicalPerturbationExplainer:
             clipped = float(np.clip(expected_probability, 1e-7, 1.0 - 1e-7))
             expected_logit = float(np.log(clipped / (1.0 - clipped)))
             logit_error = abs(baseline_logit - expected_logit)
-            logit_atol = self.reproduction_atol / max(
+            # O bundle guarda probabilidades float32. Ao invertê-las para logits,
+            # propague também a tolerância relativa já aceita na probabilidade.
+            logit_atol = (
+                self.reproduction_atol + self.reproduction_rtol * abs(expected_probability)
+            ) / max(
                 clipped * (1.0 - clipped), 1e-6,
             )
             reproduction.update({
