@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 
@@ -22,6 +23,29 @@ from machine_learning.studies.hierarchical_perturbation import (
     parse_conversation,
     select_message_evidence,
 )
+
+
+def test_atomic_concat_parquet_preserves_rows_and_existing_output_on_error(tmp_path):
+    sources = [tmp_path / f"shard-{index}.parquet" for index in range(2)]
+    pd.DataFrame({"sample_id": ["a", "b"], "span_text": ["texto", None]}).to_parquet(
+        sources[0], index=False,
+    )
+    pd.DataFrame({"sample_id": ["c"], "span_text": ["outro"]}).to_parquet(
+        sources[1], index=False,
+    )
+    output = tmp_path / "combined.parquet"
+
+    global_study._atomic_concat_parquet(output, sources)
+    combined = pd.read_parquet(output)
+    assert combined["sample_id"].tolist() == ["a", "b", "c"]
+    assert combined.loc[0, "span_text"] == "texto"
+    assert pd.isna(combined.loc[1, "span_text"])
+    assert combined.loc[2, "span_text"] == "outro"
+
+    pd.DataFrame({"different": [1]}).to_parquet(sources[1], index=False)
+    with pytest.raises(ValueError, match="Schema Parquet divergente"):
+        global_study._atomic_concat_parquet(output, sources)
+    assert pd.read_parquet(output)["sample_id"].tolist() == ["a", "b", "c"]
 
 
 def _rows():

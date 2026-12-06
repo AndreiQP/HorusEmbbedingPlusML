@@ -73,6 +73,35 @@ def _atomic_parquet(path: Path, frame: pd.DataFrame) -> None:
             os.unlink(temporary)
 
 
+def _atomic_concat_parquet(path: Path, sources: Sequence[Path]) -> None:
+    """Consolida tabelas grandes sem materializar todos os shards em pandas."""
+    import pyarrow.parquet as pq
+
+    if not sources:
+        raise ValueError("Nenhum shard Parquet para consolidar")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".parquet", dir=path.parent)
+    os.close(fd)
+    try:
+        schema = pq.ParquetFile(sources[0]).schema_arrow
+        expected_rows = 0
+        with pq.ParquetWriter(temporary, schema, compression="snappy") as writer:
+            for source in sources:
+                parquet = pq.ParquetFile(source)
+                if not parquet.schema_arrow.equals(schema, check_metadata=True):
+                    raise ValueError(f"Schema Parquet divergente: {source}")
+                expected_rows += parquet.metadata.num_rows
+                for batch in parquet.iter_batches(batch_size=65_536):
+                    writer.write_batch(batch)
+        actual_rows = pq.ParquetFile(temporary).metadata.num_rows
+        if actual_rows != expected_rows:
+            raise RuntimeError(f"Consolidação incompleta: {actual_rows} != {expected_rows}")
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def _completed_shard_is_valid(directory: Path, run_hash: str) -> bool:
     if not is_complete(directory, run_hash):
         return False
@@ -1033,6 +1062,12 @@ def aggregate_global_results(
     for name in table_names:
         combined_splits: list[pd.DataFrame] = []
         for split in splits:
+            if name == "span_effects":
+                _atomic_concat_parquet(
+                    root / split / f"{name}.parquet",
+                    [shard / f"{name}.parquet" for shard in shard_dirs_by_split[split]],
+                )
+                continue
             frame = pd.concat([
                 pd.read_parquet(shard / f"{name}.parquet")
                 for shard in shard_dirs_by_split[split]
