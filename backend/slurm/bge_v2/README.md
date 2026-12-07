@@ -78,6 +78,60 @@ e perturbações) passam pelo BGE. A representação `canonical_message` usa os
 vetores por mensagem do dataset. A API de produção continua apontando para o
 checkpoint atual.
 
+## Piloto congelado de janelas 4/8
+
+O piloto independente usa os checkpoints canônicos BGE nas seeds 42, 52 e 62.
+As janelas cronológicas 4/8 são sobrepostas (passo 1). Os blocos
+`speaker_block_4/8` juntam 4 ou 8 falas de um mesmo interlocutor, mesmo que
+outra pessoa fale entre elas; o último bloco pode ser parcial. O limite é de
+100 mensagens finais por conversa. A validação externa usa os 5.257 IDs; o
+teste interno usa 2.105 IDs fixos (TeleAntiFraud 400, generated 400, Fraud-R1
+200, Rockenzo 400, ai-agentic 277, Scam-and-non-scam 224 e MultiWOZ 204),
+sorteados por fonte com seed 42, sem cotas por classe ou cenário.
+
+O prepare CPU verifica os hashes dos caches existentes, a origem, o limite de
+mensagens e os checkpoints. O cache GPU novo codifica somente
+`speaker_block_8`; as três outras representações reutilizam os caches do novo
+dataset. As explicações são congeladas, com predição, oclusão e fidelidade em
+todas as conversas. A análise de palavras da seed 42 usa uma amostra
+diagnóstica de até cinco acertos e cinco erros por fonte e classe. O notebook
+`backend/notebooks/bge_explainability.ipynb` lê os agregados do piloto mesmo
+quando parciais. `complete.json` só é criado após conferir 5.257 IDs externos
+distintos por representação e seed, os shards micro e os checksums.
+
+Comandos abaixo são **exclusivamente para o headnode**, depois de commit/push
+no Windows e pull autorizados. Nenhum deles foi submetido nesta preparação.
+
+```bash
+# headnode, em ~/HorusEmbbedingPlusML; cada etapa é uma decisão do usuário
+bash backend/slurm/bge_v2/submit_window_pilot.sh --dry-run --run-name v1
+bash backend/slurm/bge_v2/submit_window_pilot.sh --prepare --run-name v1
+# Conferir logs e manifest.json antes do smoke.
+bash backend/slurm/bge_v2/submit_window_pilot.sh --smoke --run-name v1
+# Conferir smoke/complete.json com status passed antes do array.
+bash backend/slurm/bge_v2/submit_window_pilot.sh --submit --run-name v1 --max-parallel 4 --shards 8 --exclude-node dl-01
+# Após as explicações macro, para o diagnóstico de palavras:
+bash backend/slurm/bge_v2/submit_window_pilot.sh --submit-micro --run-name v1 --max-parallel 4 --exclude-node dl-01
+# A coleta CPU ocorre depois dos arrays e pode ser relançada separadamente.
+bash backend/slurm/bge_v2/submit_window_pilot.sh --collect --run-name v1
+# Somente depois do piloto e do array completo:
+bash backend/slurm/bge_v2/submit_window_pilot.sh --compare-full --run-name v1
+```
+
+O CPU usa `env_py_3_12` e o GPU `env_gpu_final`; os dois caminhos de Python
+foram encontrados no headnode. Os jobs usam `logs/%x-%j.{out,err}` e e-mail
+`BEGIN,END,FAIL` para `a169194@dac.unicamp.br`. O máximo do piloto é 4 L40S,
+com `dl-01` excluído. O launcher não altera o array principal. A redução
+temporária da concorrência do array principal de 8 para 4, e sua restauração,
+ficam para uma autorização Slurm específica após o smoke.
+
+Os resultados ficam em
+`backend/experiment_results/bge_new_dataset/v1/results/bge_v2/window_pilot/v1`.
+Cada shard tem `complete.json` e checksums. A agregação parcial lista índices
+pendentes em `aggregates/progress.json`. A comparação final verifica a
+proveniência dos shards congelados e compara por ID, split, seed, representação,
+política de ranking e modo; o retreinado aparece em arquivo separado.
+
 ## Diagnóstico da influência das fontes de treino
 
 O estudo independente em `results/bge_v2/source_ablation/v1` retreina a configuração
