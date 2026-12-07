@@ -125,6 +125,13 @@ com `dl-01` excluído. O launcher não altera o array principal. A redução
 temporária da concorrência do array principal de 8 para 4, e sua restauração,
 ficam para uma autorização Slurm específica após o smoke.
 
+Se o smoke ficar pendente por prioridade, `run_window_pilot_followup.sbatch`
+pode ser agendado com dependência `afterany` do smoke. Ele só lança o piloto
+após validar o marcador de sucesso. Se o smoke ou a etapa macro falhar,
+restaura a concorrência do array principal para 8. Se passar, agenda também
+a análise diagnóstica de palavras e a restauração após a última coleta.
+Os jobs auxiliares usam os mesmos logs e notificações por e-mail.
+
 Os resultados ficam em
 `backend/experiment_results/bge_new_dataset/v1/results/bge_v2/window_pilot/v1`.
 Cada shard tem `complete.json` e checksums. A agregação parcial lista índices

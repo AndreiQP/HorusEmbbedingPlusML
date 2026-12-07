@@ -93,13 +93,17 @@ if [[ "$MODE" == submit ]]; then
         echo "[headnode] explicação=$task_id"
         dependency="$task_id"
     fi
-    echo "[headnode] agregação=$(submit_cpu collect "$dependency")"
+    collect_id="$(submit_cpu collect "$dependency")"
+    echo "[headnode] agregação=$collect_id"
+    echo "PILOT_COLLECT_JOB=$collect_id"
 elif [[ "$MODE" == micro ]]; then
     explanation_pending="$(PYTHONPATH="$PROJECT_ROOT/backend${PYTHONPATH:+:$PYTHONPATH}" "$CPU_PYTHON" -m machine_learning.bge_v2.window_pilot --run-root "$RUN_ROOT" pending --stage explain --shards "$SHARDS" --format csv)"
     [[ -z "$explanation_pending" ]] || { echo "Explicações incompletas: $explanation_pending" >&2; exit 1; }
     prep_id="$(submit_cpu prepare-micro)"
     task_id="$(submit_gpu micro "0-15%${MAX_PARALLEL}" "$prep_id")"
-    echo "[headnode] micro-prepare=$prep_id micro=$task_id agregação=$(submit_cpu collect "$task_id")"
+    collect_id="$(submit_cpu collect "$task_id")"
+    echo "[headnode] micro-prepare=$prep_id micro=$task_id agregação=$collect_id"
+    echo "PILOT_COLLECT_JOB=$collect_id"
 elif [[ "$MODE" == collect || "$MODE" == compare-full ]]; then
     echo "[headnode] $MODE=$(submit_cpu "$MODE")"
 fi
