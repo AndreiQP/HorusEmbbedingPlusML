@@ -387,16 +387,32 @@ def _token_metadata(encoder, texts: Sequence[str]) -> tuple[list[int], list[bool
 
 
 def _encode_unique(encoder, texts: Sequence[str], batch_size: int = 64) -> dict[str, np.ndarray]:
+    import gc
+    import torch
+
     unique = list(dict.fromkeys(texts))
     if not unique:
         return {}
-    vectors = np.asarray(encoder.encode(
-        unique,
-        batch_size=batch_size,
-        show_progress_bar=True,
-        convert_to_numpy=True,
-        normalize_embeddings=bool(os.environ.get("HORUS_BGE_V2_ROOT")),
-    ), dtype=np.float32)
+    attempt = batch_size
+    while True:
+        try:
+            vectors = np.asarray(encoder.encode(
+                unique,
+                batch_size=attempt,
+                show_progress_bar=True,
+                convert_to_numpy=True,
+                normalize_embeddings=bool(os.environ.get("HORUS_BGE_V2_ROOT")),
+            ), dtype=np.float32)
+            break
+        except torch.cuda.OutOfMemoryError:
+            if attempt == 1:
+                raise
+            smaller = max(1, attempt // 2)
+            print(f"[context-cache] CUDA sem memória com batch={attempt}; tentando batch={smaller}", flush=True)
+            attempt = smaller
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
     if vectors.shape != (len(unique), BGE_DIMENSION):
         raise ValueError(f"Shape BGE inválido: {vectors.shape}")
     return dict(zip(unique, vectors))
@@ -408,7 +424,7 @@ def build_context_embedding_cache(
     representations: Sequence[str] = REPRESENTATIONS,
     source_splits: Sequence[str] = ("train", "validation"),
     device=None,
-    batch_size: int = 64,
+    batch_size: int = 32,
     force: bool = False,
 ) -> Path:
     """Gera caches de blocos para treino e validação externa."""

@@ -13,12 +13,31 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from machine_learning.studies.context_block_explainability import (
+    _encode_unique,
     _stream_parquet_files,
     build_context_blocks,
     _source_fingerprint,
     explain_context_sequence,
     generate_block_word_perturbations,
 )
+
+
+def test_cache_encoder_retries_cuda_oom_with_smaller_batch(monkeypatch):
+    torch = pytest.importorskip("torch")
+    calls = []
+
+    class Encoder:
+        def encode(self, texts, **kwargs):
+            calls.append(kwargs["batch_size"])
+            if kwargs["batch_size"] > 16:
+                raise torch.cuda.OutOfMemoryError("simulated CUDA OOM")
+            return np.ones((len(texts), 1024), dtype=np.float32)
+
+    monkeypatch.setenv("HORUS_BGE_V2_ROOT", "test")
+    result = _encode_unique(Encoder(), ["a", "a", "b"], batch_size=32)
+    assert calls == [32, 16]
+    assert list(result) == ["a", "b"]
+    assert result["a"].shape == (1024,)
 
 
 def test_stream_parquet_files_consolidates_shards(tmp_path):
