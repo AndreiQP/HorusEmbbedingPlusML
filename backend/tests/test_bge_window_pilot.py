@@ -8,7 +8,7 @@ import pytest
 from machine_learning.bge_v2.window_pilot import (
     _checked_vectors, _complete, _digest, _observed, _selected_ids, _sha256,
     _task_spec, _weighted_metrics, select_internal_sample, speaker_blocks,
-    verify_full_coverage, REPRESENTATIONS, SEEDS,
+    verify_full_coverage, load_frozen_models, REPRESENTATIONS, SEEDS,
 )
 from machine_learning.bge_v2.window_pilot_compare import _paired_table
 from machine_learning.bge_v2.window_pilot_notebook import read_pilot_cache
@@ -89,6 +89,34 @@ def test_vector_alignment_and_finiteness():
     Row.embeddings = json.dumps([[float("nan")] * 1024])
     with pytest.raises(ValueError, match="não finitos"):
         _checked_vectors(Row(), blocks, "sample-1")
+
+
+def test_frozen_checkpoints_move_to_inference_device(monkeypatch, tmp_path):
+    from machine_learning.studies import hierarchical_perturbation
+
+    class FakeModel:
+        def __init__(self):
+            self.device = None
+            self.evaluating = False
+
+        def to(self, device):
+            self.device = device
+            return self
+
+        def eval(self):
+            self.evaluating = True
+            return self
+
+    calls = []
+    def fake_load(*, seed, device, checkpoint_root):
+        calls.append((seed, device, checkpoint_root))
+        return FakeModel(), {}
+
+    monkeypatch.setattr(hierarchical_perturbation, "load_bge_finalist_model", fake_load)
+    models = load_frozen_models(tmp_path, "cuda:0", seeds=(42, 52, 62))
+    assert set(models) == {42, 52, 62}
+    assert all(model.device == "cuda:0" and model.evaluating for model in models.values())
+    assert all(path == tmp_path / "results/transformer" for _, _, path in calls)
 
 
 def test_paired_effect_comparison_and_undefined_metrics(tmp_path):

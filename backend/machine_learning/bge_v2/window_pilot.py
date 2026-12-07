@@ -387,6 +387,17 @@ def _checked_vectors(row, blocks, sample_id: str) -> tuple[np.ndarray, np.ndarra
     return original, neutral
 
 
+def load_frozen_models(root: Path, device, seeds=SEEDS) -> dict:
+    """Move o checkpoint e o buffer posicional para o dispositivo de inferência."""
+    from machine_learning.studies.hierarchical_perturbation import load_bge_finalist_model
+    return {
+        seed: load_bge_finalist_model(
+            seed=seed, device=device, checkpoint_root=root / "results/transformer"
+        )[0].to(device).eval()
+        for seed in seeds
+    }
+
+
 def _stability(base: pd.DataFrame, other: pd.DataFrame, split: str, rep: str, seed: int,
                sample_id: str) -> dict:
     base_top = set(base.nlargest(6, "abs_delta_logit").model_index.astype(int))
@@ -429,10 +440,8 @@ def explain_task(run_root: Path, index: int, shards: int = SHARDS) -> dict:
     from machine_learning.studies.context_block_explainability import (
         _atomic_parquet, explain_context_sequence,
     )
-    from machine_learning.studies.hierarchical_perturbation import load_bge_finalist_model
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    models = {seed: load_bge_finalist_model(seed=seed, device=device,
-              checkpoint_root=root / "results/transformer")[0].eval() for seed in SEEDS}
+    models = load_frozen_models(root, device)
     output: dict[str, list[pd.DataFrame]] = {name: [] for name in MACRO_TABLES}
     for sample_id in ids:
         row = sequence.loc[sample_id]
@@ -577,10 +586,9 @@ def micro_task(run_root: Path, index: int) -> dict:
     from machine_learning.studies.context_block_explainability import (
         _atomic_parquet, explain_context_sequence,
     )
-    from machine_learning.studies.hierarchical_perturbation import load_bge_encoder, load_bge_finalist_model
+    from machine_learning.studies.hierarchical_perturbation import load_bge_encoder
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = load_bge_finalist_model(seed=42, device=device,
-                                    checkpoint_root=root / "results/transformer")[0].eval()
+    model = load_frozen_models(root, device, seeds=(42,))[42]
     encoder = load_bge_encoder(device=device)
     output: dict[str, list[pd.DataFrame]] = {name: [] for name in MICRO_TABLES}
     for sample_id in ids:
@@ -951,13 +959,11 @@ def smoke(run_root: Path) -> dict:
         return result
     import torch
     from machine_learning.studies.context_block_explainability import _encode_unique, explain_context_sequence
-    from machine_learning.studies.hierarchical_perturbation import load_bge_encoder, load_bge_finalist_model
+    from machine_learning.studies.hierarchical_perturbation import load_bge_encoder
     metadata = pd.read_parquet(_study(root) / "metadata.parquet", columns=["id", "split", "n_messages", "label"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     encoder = load_bge_encoder(device=device)
-    models = {seed: load_bge_finalist_model(
-        seed=seed, device=device, checkpoint_root=root / "results/transformer")[0].eval()
-        for seed in SEEDS}
+    models = load_frozen_models(root, device)
     results = []
     for split in SPLITS:
         candidates = metadata[metadata.split.eq(split)].sort_values(["n_messages", "id"])
