@@ -529,35 +529,107 @@ if not canonical_random.empty:
 md("""
 ## 13. Painel visual — desempenho e erros do piloto
 
-No teste interno, o total `ALL` é ponderado pela probabilidade de seleção de
-cada fonte; na validação externa são todos os 5.257 IDs. Barras de classe por
-fonte mostram suporte observado, não cotas impostas ao sorteio.
+O controle **Canônico (mensagens)** é o finalista treinado e avaliado com
+mensagens individuais. Todas as barras deste painel usam os **mesmos 5.257 IDs
+externos**, o mesmo limiar de 0,5 e as seeds 42/52/62. O piloto usa os
+checkpoints canônicos congelados com blocos recodificados; o controle usa as
+mensagens originais. As diferenças abaixo são `representação − canônico` na
+mesma seed. O teste interno do piloto é uma amostra de 2.105 IDs e não entra
+nesta comparação com os 8.383 IDs do teste interno canônico.
+
+Barras de classe por fonte mostram suporte observado, não cotas impostas ao
+sorteio. Os mapas por fonte incluem o controle quando o agregado validado do
+estudo de transferência estiver disponível.
 """)
 code(r"""
 if not pilot_classification.empty:
-    scores = pilot_classification[(pilot_classification.dataset_origin.eq('ALL')) &
-                                  (pilot_classification.split.eq('validation'))].copy()
-    scores['representation_label'] = scores.representation.map(REP_LABEL)
-    fig, axes = plt.subplots(2, 2, figsize=(15, 9))
+    window_scores = pilot_classification[(pilot_classification.dataset_origin.eq('ALL')) &
+                                         (pilot_classification.split.eq('validation'))].copy()
+    canonical_scores = finalist_metrics[finalist_metrics.split.eq('validacao_externa')].copy()
+    score_order = list(REP_ORDER)
+    score_labels = dict(REP_LABEL)
+    if not canonical_scores.empty:
+        if (set(canonical_scores.seed) != set(window_scores.seed) or
+            not ((canonical_scores[['TN','FP','FN','TP']].sum(axis=1) == 5257).all()) or
+            not window_scores.support.eq(5257).all()):
+            raise ValueError('Controle canônico e piloto não cobrem as mesmas seeds e 5.257 IDs externos')
+        transfer_predictions_path = TRANSFER/'aggregates/predictions.parquet'
+        pilot_predictions_path = PILOT_AGG/'predictions.parquet'
+        if transfer_predictions_path.exists() and pilot_predictions_path.exists():
+            control_ids = set(read_parquet(transfer_predictions_path, columns=['id'],
+                filters=[('seed','==',42)]).id.astype(str))
+            pilot_ids = set(read_parquet(pilot_predictions_path, columns=['sample_id'],
+                filters=[('split','==','validation'),('representation','==','speaker_block_4'),
+                         ('seed','==',42)]).sample_id.astype(str))
+            if len(control_ids) != 5257 or control_ids != pilot_ids:
+                raise ValueError('IDs externos do controle e do piloto estão desalinhados')
+        canonical_scores['representation'] = 'canonical_message'
+        canonical_scores['split'] = 'validation'
+        canonical_scores['support'] = 5257
+        score_order = ['canonical_message', *REP_ORDER]
+        score_labels['canonical_message'] = 'Canônico (mensagens)'
+        scores = pd.concat([canonical_scores, window_scores], ignore_index=True)
+    else:
+        scores = window_scores
+        print('Controle canônico ausente: gráficos de diferença indisponíveis nesta raiz.')
+    scores['representation_label'] = scores.representation.map(score_labels)
+    seed_palette = {42:'#93c5fd',52:'#3b82f6',62:'#1e3a8a'}
+    fig, axes = plt.subplots(2, 2, figsize=(17, 9))
     for ax, (metric, title) in zip(axes.flat, [('f1_macro','F1 macro'),('pr_auc','PR-AUC'),
                                                 ('precision_scam','Precisão Scam'),
                                                 ('recall_scam','Recall Scam')]):
         sns.barplot(data=scores, x='representation_label', y=metric, hue='seed', ax=ax,
-                    order=[REP_LABEL[r] for r in REP_ORDER], palette='Blues')
+                    order=[score_labels[r] for r in score_order], palette=seed_palette)
         ax.set(title=title, xlabel='', ylabel='Valor', ylim=(0, 1))
-        ax.tick_params(axis='x', rotation=20)
-    fig.suptitle('Piloto: validação externa completa, mesmas 3 seeds', y=1.02)
+        ax.tick_params(axis='x', rotation=25)
+    fig.suptitle('Controle canônico e piloto congelado — validação externa completa', y=1.02)
     finish(fig)
+
+    if 'canonical_message' in score_order:
+        baseline = scores[scores.representation.eq('canonical_message')][
+            ['seed','f1_macro','pr_auc','precision_scam','recall_scam','FP','FN']]
+        deltas = window_scores.merge(baseline, on='seed', suffixes=('', '_canonical'), validate='many_to_one')
+        for metric in ('f1_macro','pr_auc','precision_scam','recall_scam','FP','FN'):
+            deltas[f'delta_{metric}'] = deltas[metric] - deltas[f'{metric}_canonical']
+        deltas['representation_label'] = deltas.representation.map(score_labels)
+        show('Mudança frente ao canônico, por representação e seed',
+             deltas[['representation_label','seed','delta_f1_macro','delta_pr_auc',
+                     'delta_precision_scam','delta_recall_scam','delta_FP','delta_FN']]
+             .sort_values(['representation_label','seed']), 100)
+        fig, axes = plt.subplots(2, 2, figsize=(16, 9))
+        for ax, (metric, title) in zip(axes.flat, [('f1_macro','Δ F1 macro'),
+                                                    ('pr_auc','Δ PR-AUC'),
+                                                    ('precision_scam','Δ precisão Scam'),
+                                                    ('recall_scam','Δ recall Scam')]):
+            sns.barplot(data=deltas, x='representation_label', y=f'delta_{metric}',
+                        hue='seed', ax=ax, order=[score_labels[r] for r in REP_ORDER],
+                        palette=seed_palette)
+            ax.axhline(0, color='black', linewidth=1)
+            ax.set(title=title, xlabel='', ylabel='Representação − canônico')
+            ax.tick_params(axis='x', rotation=20)
+        fig.suptitle('Mudança de desempenho frente às mensagens individuais — mesmos IDs e seeds', y=1.02)
+        finish(fig)
+
+        fig, axes = plt.subplots(1, 2, figsize=(15, 4.5))
+        for ax, metric, title in [(axes[0],'FP','Δ falsos positivos'),
+                                  (axes[1],'FN','Δ falsos negativos')]:
+            sns.barplot(data=deltas, x='representation_label', y=f'delta_{metric}',
+                        hue='seed', ax=ax, order=[score_labels[r] for r in REP_ORDER],
+                        palette=seed_palette)
+            ax.axhline(0, color='black', linewidth=1)
+            ax.set(title=title, xlabel='', ylabel='Representação − canônico (conversas)')
+            ax.tick_params(axis='x', rotation=20)
+        finish(fig)
 
     view = scores[(scores.split == 'validation') & (scores.seed == 42)]
     if not view.empty:
-        confusion = view.set_index('representation').reindex(REP_ORDER)[['TN','FP','FN','TP']]
-        fig, axes = plt.subplots(1, 2, figsize=(15, 5))
-        confusion.rename(index=REP_LABEL).plot.bar(stacked=True, ax=axes[0],
+        confusion = view.set_index('representation').reindex(score_order)[['TN','FP','FN','TP']]
+        fig, axes = plt.subplots(1, 2, figsize=(16, 5))
+        confusion.rename(index=score_labels).plot.bar(stacked=True, ax=axes[0],
             color=['#16a34a','#ef4444','#f59e0b','#2563eb'])
         axes[0].set(title='Matriz de decisão por representação — seed 42',
                     xlabel='', ylabel='Conversas')
-        axes[0].tick_params(axis='x', rotation=20)
+        axes[0].tick_params(axis='x', rotation=25)
         composition = pilot_csv['source_class_metrics']
         composition = composition[(composition.split == 'validation') &
                                   (composition.representation == 'speaker_block_4') &
@@ -573,19 +645,49 @@ if not pilot_classification.empty:
         finish(fig)
 
     classes = pilot_csv['source_class_metrics']
-    classes = classes[(classes.split == 'validation') & (classes.seed == 42)]
+    classes = classes[(classes.split == 'validation') & (classes.seed == 42)].copy()
+    transfer_sources = (transfer_metrics[(transfer_metrics.seed.eq(42)) &
+        (transfer_metrics.model_version.eq('new_finalist')) &
+        (transfer_metrics.cohort_field.eq('dataset_origin'))]
+        if 'transfer_metrics' in globals() else pd.DataFrame())
+    if not transfer_sources.empty:
+        canonical_classes = []
+        for row in transfer_sources.itertuples(index=False):
+            if row.ham:
+                canonical_classes.append({'dataset_origin':row.cohort_value,
+                    'representation':'canonical_message','label':0,
+                    'support':row.ham,'class_recall':row.TN / row.ham})
+            if row.scam:
+                canonical_classes.append({'dataset_origin':row.cohort_value,
+                    'representation':'canonical_message','label':1,
+                    'support':row.scam,'class_recall':row.recall_scam})
+        classes = pd.concat([classes, pd.DataFrame(canonical_classes)], ignore_index=True)
     if not classes.empty:
-        fig, axes = plt.subplots(1, 2, figsize=(15, 5), sharey=True)
+        fig, axes = plt.subplots(1, 2, figsize=(17, 5), sharey=True)
         for ax, label, title in [(axes[0],0,'Recall Ham (especificidade)'),
                                  (axes[1],1,'Recall Scam (sensibilidade)')]:
             part = classes[classes.label.eq(label)].copy()
             pivot = part.pivot(index='dataset_origin', columns='representation', values='class_recall')
-            pivot = pivot.reindex(columns=REP_ORDER).rename(columns=REP_LABEL)
+            pivot = pivot.reindex(columns=score_order).rename(columns=score_labels)
             sns.heatmap(pivot, annot=True, fmt='.2f', vmin=0, vmax=1, cmap='YlGnBu', ax=ax,
                         cbar=ax is axes[1])
             ax.set(title=f'{title} — seed 42', xlabel='Representação', ylabel='Fonte')
             ax.tick_params(axis='x', rotation=25)
         finish(fig)
+        if 'canonical_message' in classes.representation.unique():
+            fig, axes = plt.subplots(1, 2, figsize=(16, 5), sharey=True)
+            for ax, label, title in [(axes[0],0,'Δ recall Ham'),(axes[1],1,'Δ recall Scam')]:
+                pivot = classes[classes.label.eq(label)].pivot(
+                    index='dataset_origin', columns='representation', values='class_recall')
+                baseline_by_source = pivot['canonical_message']
+                change = pivot.reindex(columns=REP_ORDER).sub(baseline_by_source, axis=0)
+                change = change.rename(columns=score_labels)
+                sns.heatmap(change, annot=True, fmt='+.2f', center=0, vmin=-1, vmax=1,
+                            cmap='RdBu', ax=ax, cbar=ax is axes[1])
+                ax.set(title=f'{title} frente ao canônico — seed 42',
+                       xlabel='Representação', ylabel='Fonte')
+                ax.tick_params(axis='x', rotation=25)
+            finish(fig)
 """)
 
 md("""
