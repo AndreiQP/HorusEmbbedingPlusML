@@ -37,13 +37,30 @@ snapshot de `deliverables` quando a raiz completa não está presente. Defina
 code(r"""
 import hashlib, json, os
 from pathlib import Path
+import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import pyarrow.parquet as pq
+import seaborn as sns
 from IPython.display import display, Markdown
 
 pd.set_option('display.max_columns', None)
 pd.set_option('display.max_colwidth', 70)
+sns.set_theme(style='whitegrid', context='notebook')
+plt.rcParams['figure.dpi'] = 90
+REP_ORDER = ['chronological_window_4','speaker_block_4',
+             'chronological_window_8','speaker_block_8']
+REP_LABEL = {'chronological_window_4':'Deslizante 4',
+             'speaker_block_4':'Interlocutor 4',
+             'chronological_window_8':'Deslizante 8',
+             'speaker_block_8':'Interlocutor 8'}
+REP_COLOR = {'chronological_window_4':'#2563eb','speaker_block_4':'#f97316',
+             'chronological_window_8':'#1e40af','speaker_block_8':'#c2410c'}
+SPLIT_LABEL = {'test_internal':'Teste interno (amostra)','validation':'Validação externa (completa)'}
+
+def finish(fig):
+    fig.tight_layout()
+    plt.show()
 
 def find_repo():
     for base in (Path.cwd(), *Path.cwd().parents):
@@ -396,7 +413,408 @@ else:
 """)
 
 md("""
-## 11. Referência dos artefatos e interpretação
+## 11. Painel visual — modelos, fontes e heads
+
+Cada gráfico usa apenas as linhas disponíveis no cache novo. Barras de erro da
+ablação são o desvio entre as três seeds, não um intervalo de confiança da
+população. Recortes com uma classe só ficam fora dos gráficos de F1 macro.
+""")
+code(r"""
+if not finalist_metrics.empty:
+    view = finalist_metrics.copy()
+    view['split_label'] = view.split.map({'teste_interno':'Teste interno',
+                                          'validacao_externa':'Validação externa'})
+    fig, axes = plt.subplots(2, 2, figsize=(13, 8))
+    for ax, (metric, title) in zip(axes.flat, [('f1_macro','F1 macro'),('pr_auc','PR-AUC'),
+                                                ('precision_scam','Precisão Scam'),
+                                                ('recall_scam','Recall Scam')]):
+        sns.barplot(data=view, x='seed', y=metric, hue='split_label', ax=ax,
+                    palette={'Teste interno':'#93c5fd','Validação externa':'#1d4ed8'})
+        ax.set(title=title, xlabel='Seed', ylabel='Valor', ylim=(0, 1))
+    fig.suptitle('Finalistas BGE: generalização para a validação externa', y=1.02)
+    finish(fig)
+
+if not ablation_summary.empty:
+    view = ablation_summary[(ablation_summary.split == 'validation') &
+                            (ablation_summary.cohort_source == 'all')].copy()
+    if not view.empty:
+        view = view.sort_values('f1_macro_adjusted_gain_mean')
+        fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+        axes[0].barh(view.excluded_sources, view.f1_macro_adjusted_gain_mean,
+                     xerr=view.f1_macro_adjusted_gain_std.fillna(0), color='#2563eb')
+        axes[0].axvline(0, color='black', linewidth=1)
+        axes[0].set(xlabel='Δ F1 macro: exclusão − controle',
+                    title='Efeito da fonte além do tamanho retirado')
+        for _, row in view.iterrows():
+            axes[1].plot([row.f1_macro_control_mean_mean, row.f1_macro_ablation_mean],
+                         [row.excluded_sources]*2, color='#94a3b8', linewidth=2)
+        axes[1].scatter(view.f1_macro_control_mean_mean, view.excluded_sources,
+                        label='Controle equivalente', color='#64748b', s=55)
+        axes[1].scatter(view.f1_macro_ablation_mean, view.excluded_sources,
+                        label='Fonte removida', color='#f97316', s=55)
+        axes[1].set(xlabel='F1 macro externo (média das seeds)', title='Exclusão versus controle')
+        axes[1].legend(loc='lower right')
+        finish(fig)
+
+head_ablation = head_tables.get('head_ablation', pd.DataFrame())
+head_correlation = head_tables.get('attention_occlusion_correlation', pd.DataFrame())
+if not head_ablation.empty:
+    view = head_ablation[head_ablation.split.eq('validation')].copy()
+    if not view.empty:
+        view['head_id'] = 'L'+view.layer.astype(str)+'·H'+view['head'].astype(str)
+        fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+        sns.barplot(data=view, x='head_id', y='f1_macro_drop', hue='seed', ax=axes[0])
+        axes[0].axhline(0, color='black', linewidth=1)
+        axes[0].set(title='Queda de F1 macro ao ablar o head', xlabel='Head', ylabel='Δ F1 macro')
+        if not head_correlation.empty:
+            corr = head_correlation[head_correlation.split.eq('validation')].copy()
+            corr['head_id'] = 'L'+corr.layer.astype(str)+'·H'+corr['head'].astype(str)
+            mean_corr = corr.groupby('head_id').attention_occlusion_correlation.mean()
+            sns.barplot(x=mean_corr.index, y=mean_corr.values, color='#0f766e', ax=axes[1])
+            axes[1].axhline(0, color='black', linewidth=1)
+            axes[1].set(title='Atenção × impacto da oclusão', xlabel='Head', ylabel='Correlação média')
+        else:
+            axes[1].axis('off')
+        for ax in axes: ax.tick_params(axis='x', rotation=30)
+        finish(fig)
+""")
+
+md("""
+## 12. Painel visual — explicabilidade canônica
+
+Estas curvas repetem as leituras do estudo original: queda da confiança ao
+remover evidências, distância da predição ao manter somente evidências,
+quantidade necessária para 95% da saturação e especificidade frente a controles.
+""")
+code(r"""
+canonical_fidelity = hier_csv.get('fidelity_curves', pd.DataFrame())
+if not canonical_fidelity.empty:
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    for ax, metric, title in [(axes[0],'comprehensiveness','Comprehensiveness'),
+                              (axes[1],'sufficiency_distance','Sufficiency distance')]:
+        view = canonical_fidelity[(canonical_fidelity.metric == metric) &
+                                  (canonical_fidelity.aggregation == 'population') &
+                                  canonical_fidelity.top_k.le(10)]
+        for split, group in view.groupby('split'):
+            group = group.sort_values('top_k')
+            ax.plot(group.top_k, group['mean'], marker='o', label=SPLIT_LABEL.get(split, split))
+            ax.fill_between(group.top_k, group.ci95_low, group.ci95_high, alpha=.12)
+        ax.set(xlabel='Top-k mensagens', ylabel='Média', title=title)
+        ax.legend(fontsize=8)
+    finish(fig)
+
+canonical_points = read_parquet(hier_agg/'saturation_points.parquet')
+canonical_random = hier_csv.get('random_control_summary', pd.DataFrame())
+if not canonical_points.empty:
+    reached = canonical_points[canonical_points.status.eq('reached')]
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
+    sns.boxplot(data=reached, x='split', y='k95', showfliers=False, ax=axes[0],
+                order=['test_internal','validation'], color='#60a5fa')
+    axes[0].set(title='Mensagens até 95% da saturação (k95)', xlabel='Split', ylabel='k95')
+    sns.boxplot(data=reached, x='split', y='k95_fraction_total', showfliers=False,
+                ax=axes[1], order=['test_internal','validation'], color='#fb923c')
+    axes[1].set(title='Fração da conversa até k95', xlabel='Split', ylabel='Fração')
+    finish(fig)
+if not canonical_random.empty:
+    view = canonical_random[(canonical_random.aggregation == 'population') &
+                            canonical_random.metric.isin(['selected_abs_delta_logit','control_mean'])]
+    if not view.empty:
+        fig, ax = plt.subplots(figsize=(8, 4))
+        sns.barplot(data=view, x='split', y='mean', hue='metric', ax=ax)
+        ax.set(title='Trechos selecionados versus controles aleatórios',
+               xlabel='Split', ylabel='Impacto absoluto médio no logit')
+        finish(fig)
+""")
+
+md("""
+## 13. Painel visual — desempenho e erros do piloto
+
+No teste interno, o total `ALL` é ponderado pela probabilidade de seleção de
+cada fonte; na validação externa são todos os 5.257 IDs. Barras de classe por
+fonte mostram suporte observado, não cotas impostas ao sorteio.
+""")
+code(r"""
+if not pilot_classification.empty:
+    scores = pilot_classification[(pilot_classification.dataset_origin.eq('ALL')) &
+                                  (pilot_classification.split.eq('validation'))].copy()
+    scores['representation_label'] = scores.representation.map(REP_LABEL)
+    fig, axes = plt.subplots(2, 2, figsize=(15, 9))
+    for ax, (metric, title) in zip(axes.flat, [('f1_macro','F1 macro'),('pr_auc','PR-AUC'),
+                                                ('precision_scam','Precisão Scam'),
+                                                ('recall_scam','Recall Scam')]):
+        sns.barplot(data=scores, x='representation_label', y=metric, hue='seed', ax=ax,
+                    order=[REP_LABEL[r] for r in REP_ORDER], palette='Blues')
+        ax.set(title=title, xlabel='', ylabel='Valor', ylim=(0, 1))
+        ax.tick_params(axis='x', rotation=20)
+    fig.suptitle('Piloto: validação externa completa, mesmas 3 seeds', y=1.02)
+    finish(fig)
+
+    view = scores[(scores.split == 'validation') & (scores.seed == 42)]
+    if not view.empty:
+        confusion = view.set_index('representation').reindex(REP_ORDER)[['TN','FP','FN','TP']]
+        fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+        confusion.rename(index=REP_LABEL).plot.bar(stacked=True, ax=axes[0],
+            color=['#16a34a','#ef4444','#f59e0b','#2563eb'])
+        axes[0].set(title='Matriz de decisão por representação — seed 42',
+                    xlabel='', ylabel='Conversas')
+        axes[0].tick_params(axis='x', rotation=20)
+        composition = pilot_csv['source_class_metrics']
+        composition = composition[(composition.split == 'validation') &
+                                  (composition.representation == 'speaker_block_4') &
+                                  (composition.seed == 42)]
+        if not composition.empty:
+            support = composition.pivot(index='dataset_origin', columns='label', values='support').fillna(0)
+            support.rename(columns={0:'Ham',1:'Scam'}).plot.barh(stacked=True, ax=axes[1],
+                                                        color=['#16a34a','#ef4444'])
+            axes[1].set(title='Composição real da validação por fonte',
+                        xlabel='Conversas', ylabel='Fonte')
+        else:
+            axes[1].axis('off')
+        finish(fig)
+
+    classes = pilot_csv['source_class_metrics']
+    classes = classes[(classes.split == 'validation') & (classes.seed == 42)]
+    if not classes.empty:
+        fig, axes = plt.subplots(1, 2, figsize=(15, 5), sharey=True)
+        for ax, label, title in [(axes[0],0,'Recall Ham (especificidade)'),
+                                 (axes[1],1,'Recall Scam (sensibilidade)')]:
+            part = classes[classes.label.eq(label)].copy()
+            pivot = part.pivot(index='dataset_origin', columns='representation', values='class_recall')
+            pivot = pivot.reindex(columns=REP_ORDER).rename(columns=REP_LABEL)
+            sns.heatmap(pivot, annot=True, fmt='.2f', vmin=0, vmax=1, cmap='YlGnBu', ax=ax,
+                        cbar=ax is axes[1])
+            ax.set(title=f'{title} — seed 42', xlabel='Representação', ylabel='Fonte')
+            ax.tick_params(axis='x', rotation=25)
+        finish(fig)
+""")
+
+md("""
+## 14. Painel visual — fidelidade, evidência e estabilidade do piloto
+
+Mesmas famílias gráficas de `bge_explainability`: concordância com o canônico,
+curvas Top-k, distribuições de fidelidade por TP/TN/FP/FN, `k95`/`k_joint`,
+redundância e estabilidade entre seeds. Para manter o notebook responsivo, as
+curvas mostram Top-1 a Top-10 e as caixas usam uma seed/Top-k indicados; nenhum
+ID da população externa é amostrado para esses gráficos.
+""")
+code(r"""
+agreement = pilot_csv['canonical_agreement']
+if not agreement.empty:
+    view = agreement[agreement.seed.eq(42)].copy()
+    view['representation_label'] = view.representation.map(REP_LABEL)
+    fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
+    for ax, metric, title in [(axes[0],'prediction_agreement','Concordância da classe'),
+                              (axes[1],'mean_abs_logit_shift','Deslocamento absoluto do logit')]:
+        sns.barplot(data=view, x='representation_label', y=metric, hue='split', ax=ax,
+                    order=[REP_LABEL[r] for r in REP_ORDER], palette='Set2')
+        ax.set(title=f'{title} versus canônico — seed 42', xlabel='', ylabel='Média')
+        ax.tick_params(axis='x', rotation=20)
+    axes[0].set_ylim(0, 1)
+    finish(fig)
+
+summary = pilot_summaries['metric_summary']
+if not summary.empty:
+    view = summary[(summary.split == 'validation') & (summary.seed == 42) &
+                   (summary.model_mode == 'frozen_probe') &
+                   (summary.ranking_policy == 'decision_supporting') &
+                   (summary.population == 'all_available') & summary.top_k.le(10)]
+    specs = [('comprehensiveness_logit_aligned','Comprehensiveness', 'Queda alinhada do logit'),
+             ('sufficiency_distance_logit','Sufficiency distance','Distância do logit'),
+             ('coverage_fraction','Cobertura por mensagens únicas','Fração da conversa'),
+             ('redundancy_gap_logit','Redundancy gap','Logit')]
+    fig, axes = plt.subplots(2, 2, figsize=(15, 9))
+    for ax, (metric, title, ylabel) in zip(axes.flat, specs):
+        for rep in REP_ORDER:
+            group = view[(view.metric == metric) & (view.representation == rep)].sort_values('top_k')
+            if group.empty: continue
+            ax.plot(group.top_k, group['mean'], marker='o', markersize=3,
+                    label=REP_LABEL[rep], color=REP_COLOR[rep])
+            ax.fill_between(group.top_k, group.ci95_low, group.ci95_high,
+                            color=REP_COLOR[rep], alpha=.10)
+        ax.set(title=title, xlabel='Top-k blocos', ylabel=ylabel)
+        ax.legend(fontsize=8)
+    fig.suptitle('Fidelidade na validação externa completa — seed 42', y=1.02)
+    finish(fig)
+
+fidelity_path = PILOT_AGG/'fidelity.parquet'
+if fidelity_path.exists():
+    fidelity_box = read_parquet(fidelity_path,
+        columns=['split','representation','prediction_category','comprehensiveness_logit_aligned',
+                 'sufficiency_distance_logit'],
+        filters=[('split','==','validation'),('seed','==',42),('model_mode','==','frozen_probe'),
+                 ('ranking_policy','==','decision_supporting'),('top_k','==',6)])
+    if not fidelity_box.empty:
+        fidelity_box['representation_label'] = fidelity_box.representation.map(REP_LABEL)
+        fig, axes = plt.subplots(1, 2, figsize=(16, 5))
+        for ax, metric, title in [(axes[0],'comprehensiveness_logit_aligned','Comprehensiveness'),
+                                  (axes[1],'sufficiency_distance_logit','Sufficiency distance')]:
+            sns.boxplot(data=fidelity_box, x='representation_label', y=metric,
+                        hue='prediction_category', showfliers=False, ax=ax,
+                        order=[REP_LABEL[r] for r in REP_ORDER], hue_order=['TP','TN','FP','FN'])
+            ax.set(title=f'{title} por TP/TN/FP/FN — Top-6', xlabel='', ylabel='Logit')
+            ax.tick_params(axis='x', rotation=20)
+        finish(fig)
+""")
+
+code(r"""
+points = pilot_summaries['quantity_points']
+if not points.empty:
+    reached = points[(points.status == 'reached') & (points.seed == 42) &
+                     (points.model_mode == 'frozen_probe') &
+                     (points.ranking_policy == 'decision_supporting')].copy()
+    reached['representation_label'] = reached.representation.map(REP_LABEL)
+    fig, axes = plt.subplots(2, 2, figsize=(16, 10))
+    for col, point_type in enumerate(('k95','k_joint')):
+        part = reached[reached.point_type.eq(point_type)]
+        for row, metric, title in [(0,'unique_messages','Mensagens originais únicas'),
+                                   (1,'fraction','Fração da conversa')]:
+            sns.boxplot(data=part, x='representation_label', y=metric, hue='split',
+                        showfliers=False, ax=axes[row, col],
+                        order=[REP_LABEL[r] for r in REP_ORDER])
+            axes[row, col].set(title=f'{point_type}: {title}', xlabel='', ylabel=title)
+            axes[row, col].tick_params(axis='x', rotation=20)
+    finish(fig)
+
+stability = pilot_summaries['stability']
+if not stability.empty:
+    view = stability[(stability.split == 'validation') &
+                     (stability.model_mode == 'frozen_probe')].copy()
+    view['representation_label'] = view.representation.map(REP_LABEL)
+    fig, axes = plt.subplots(2, 2, figsize=(15, 9))
+    for ax, (metric, title) in zip(axes.flat,
+        [('prediction_agreement','Concordância da classe'),
+         ('top_k_jaccard','Jaccard Top-6'),
+         ('rank_spearman','Spearman do ranking'),
+         ('rank_kendall','Kendall do ranking')]):
+        sns.boxplot(data=view, x='representation_label', y=metric,
+                    hue='compared_seed', showfliers=False, ax=ax,
+                    order=[REP_LABEL[r] for r in REP_ORDER])
+        ax.set(title=title, xlabel='', ylabel='Valor')
+        ax.tick_params(axis='x', rotation=20)
+    fig.suptitle('Estabilidade entre seeds — validação externa completa', y=1.02)
+    finish(fig)
+
+paired_pilot = pilot_csv['paired_comparison']
+if not paired_pilot.empty:
+    view = paired_pilot.copy()
+    view['comparison'] = view.window_size.astype(str)+' mensagens · seed '+view.seed.astype(str)
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+    for ax, metric, title in [(axes[0],'prediction_disagreement','Discordância entre técnicas'),
+                              (axes[1],'accuracy_delta_speaker_minus_sliding',
+                               'Δ acurácia: interlocutor − deslizante')]:
+        sns.barplot(data=view, x='comparison', y=metric, hue='split', ax=ax)
+        ax.set(title=title, xlabel='', ylabel='Fração')
+        ax.tick_params(axis='x', rotation=40)
+        if metric.startswith('accuracy_delta'): ax.axhline(0, color='black', linewidth=1)
+    finish(fig)
+
+controls = read_parquet(PILOT_AGG/'random_controls.parquet')
+if not controls.empty:
+    controls['selected_minus_random'] = (controls.selected_abs_delta_logit -
+                                          controls.control_abs_delta_logit)
+    fig, ax = plt.subplots(figsize=(9, 4))
+    sns.boxplot(data=controls, x='representation', y='selected_minus_random',
+                hue='split', showfliers=False, ax=ax)
+    ax.axhline(0, color='black', linewidth=1)
+    ax.set(title='Palavras diagnósticas: trecho selecionado − controle aleatório',
+           xlabel='Representação', ylabel='Diferença de impacto absoluto')
+    ax.tick_params(axis='x', rotation=20)
+    finish(fig)
+else:
+    print('Gráfico de palavras do piloto indisponível até a agregação micro; o estudo canônico acima já tem controles.')
+""")
+
+md("""
+## 15. Painel visual — modelo v1 versus modelo novo
+
+Todas as barras comparam **a mesma seed e os mesmos 5.257 IDs**. O modelo v1
+continua congelado e usa o limiar original 0,5. O gráfico por fonte distingue
+Ham de Scam; grupos de uma classe só não recebem F1 macro artificial.
+""")
+code(r"""
+if transfer_complete.get('status') == 'complete':
+    overall = transfer_metrics[(transfer_metrics.cohort_field == 'ALL') &
+                               (transfer_metrics.cohort_value == 'ALL')].copy()
+    overall['model_label'] = overall.model_version.map({'v1_frozen':'Modelo v1',
+                                                         'new_finalist':'Modelo novo'})
+    fig, axes = plt.subplots(2, 2, figsize=(13, 8))
+    for ax, metric, title in zip(axes.flat,
+        ['f1_macro','pr_auc','precision_scam','recall_scam'],
+        ['F1 macro','PR-AUC','Precisão Scam','Recall Scam']):
+        sns.barplot(data=overall, x='seed', y=metric, hue='model_label', ax=ax,
+                    palette={'Modelo v1':'#f97316','Modelo novo':'#2563eb'})
+        ax.set(title=title, xlabel='Seed', ylabel='Valor', ylim=(0, 1))
+    fig.suptitle('Transferência v1 → validação nova completa', y=1.02)
+    finish(fig)
+
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
+    for ax, metric, title in [(axes[0],'FP','Ham classificados como Scam'),
+                              (axes[1],'FN','Scam classificados como Ham')]:
+        sns.barplot(data=overall, x='seed', y=metric, hue='model_label', ax=ax,
+                    palette={'Modelo v1':'#f97316','Modelo novo':'#2563eb'})
+        ax.set(title=title, xlabel='Seed', ylabel='Erros')
+    fig.suptitle('Tipos de erro nos mesmos 5.257 casos', y=1.02)
+    finish(fig)
+
+    source = transfer_metrics[transfer_metrics.cohort_field.eq('dataset_origin')].copy()
+    if not source.empty:
+        source['recall_ham'] = source.TN / source.ham.replace(0, np.nan)
+        source['recall_scam_observed'] = source.TP / source.scam.replace(0, np.nan)
+        source['model_label'] = source.model_version.map({'v1_frozen':'Modelo v1',
+                                                          'new_finalist':'Modelo novo'})
+        fig, axes = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
+        for ax, metric, title in [(axes[0],'recall_ham','Recall Ham / especificidade'),
+                                  (axes[1],'recall_scam_observed','Recall Scam')]:
+            pivot = source.pivot_table(index='cohort_value', columns='model_label',
+                                       values=metric, aggfunc='mean').reindex(
+                                           columns=['Modelo v1','Modelo novo'])
+            sns.heatmap(pivot, annot=True, fmt='.2f', vmin=0, vmax=1,
+                        cmap='YlGnBu', ax=ax, cbar=ax is axes[1])
+            ax.set(title=title, xlabel='', ylabel='Fonte')
+        fig.suptitle('Acerto por fonte e classe — média das três seeds', y=1.02)
+        finish(fig)
+
+    length = transfer_metrics[transfer_metrics.cohort_field.eq('length_bucket')].copy()
+    if not length.empty:
+        order = ['1-4','5-8','9-16','17-32','33-100','>100']
+        length['cohort_value'] = pd.Categorical(length.cohort_value,
+                                                categories=order, ordered=True)
+        mean = length.groupby(['cohort_value','model_version'], observed=True, as_index=False).agg(
+            f1_macro=('f1_macro','mean'), pr_auc=('pr_auc','mean'), support=('n','first'))
+        fig, axes = plt.subplots(1, 2, figsize=(14, 4.5))
+        for ax, metric, title in [(axes[0],'f1_macro','F1 macro'),
+                                  (axes[1],'pr_auc','PR-AUC')]:
+            sns.lineplot(data=mean, x='cohort_value', y=metric,
+                         hue='model_version', marker='o', ax=ax,
+                         palette={'v1_frozen':'#f97316','new_finalist':'#2563eb'})
+            ax.set(title=f'{title} por comprimento da conversa',
+                   xlabel='Número de mensagens originais', ylabel=title, ylim=(0, 1))
+            ax.tick_params(axis='x', rotation=20)
+        fig.suptitle('Ambos os modelos usam somente as últimas 100 mensagens', y=1.02)
+        finish(fig)
+
+    paired_source = transfer_paired[transfer_paired.cohort_field.eq('dataset_origin')]
+    if not paired_source.empty:
+        wins = paired_source.groupby('cohort_value', as_index=False).agg(
+            novo_corrigiu=('old_wrong_new_correct','mean'),
+            v1_corrigiu=('old_correct_new_wrong','mean'))
+        wins = wins.sort_values('novo_corrigiu')
+        fig, ax = plt.subplots(figsize=(9, 5))
+        ax.barh(wins.cohort_value, wins.novo_corrigiu, label='Novo acertou, v1 errou',
+                color='#2563eb')
+        ax.barh(wins.cohort_value, -wins.v1_corrigiu, label='V1 acertou, novo errou',
+                color='#f97316')
+        ax.axvline(0, color='black', linewidth=1)
+        ax.set(title='Mudanças pareadas por fonte — média das seeds',
+               xlabel='Casos por seed', ylabel='Fonte')
+        ax.legend()
+        finish(fig)
+else:
+    print('Gráficos v1 × novo aguardam o agregado completo.')
+""")
+
+md("""
+## 16. Referência dos artefatos e interpretação
 
 | Estudo | Unidade / população | Métricas principais |
 |---|---|---|
