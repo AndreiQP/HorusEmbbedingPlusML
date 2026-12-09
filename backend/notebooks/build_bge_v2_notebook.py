@@ -35,7 +35,7 @@ snapshot de `deliverables` quando a raiz completa não está presente. Defina
 """)
 
 code(r"""
-import json, os
+import hashlib, json, os
 from pathlib import Path
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -355,7 +355,48 @@ else:
 """)
 
 md("""
-## 10. Referência dos artefatos e interpretação
+## 10. Transferência do modelo v1 para a validação nova
+
+Os três finalistas BGE treinados **antes da ampliação** são avaliados congelados
+nos mesmos 5.257 IDs externos usados pelos finalistas atuais. Esta seção só
+aparece quando as três tarefas e o agregado validado por checksums existirem.
+Mostra classificação geral, por fonte e por metadado, além de casos em que um
+modelo acertou e o outro errou. O limiar permanece 0,5, sem calibração na
+validação externa.
+""")
+code(r"""
+TRANSFER = RESULTS/'bge_v2/v1_transfer/v1'
+transfer_manifest = read_json(TRANSFER/'manifest.json')
+transfer_complete = read_json(TRANSFER/'aggregates/complete.json')
+transfer_tasks = {seed: (TRANSFER/'tasks'/f'seed-{seed}'/'complete.json').is_file()
+                  for seed in (42, 52, 62)}
+print('Manifesto:', 'disponível' if transfer_manifest else 'ausente')
+print('Seeds concluídas:', transfer_tasks)
+print('Agregado:', transfer_complete.get('status', 'indisponível'))
+if transfer_complete.get('status') == 'complete':
+    if not all(transfer_tasks.values()) or transfer_complete.get('validation_count_per_seed') != 5257:
+        raise ValueError('Cobertura incompleta no estudo de transferência')
+    for name, digest in transfer_complete.get('checksums', {}).items():
+        path = TRANSFER/'aggregates'/name
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f'Checksum inválido no estudo de transferência: {name}')
+    transfer_metrics = read_csv(TRANSFER/'aggregates/metrics.csv')
+    transfer_paired = read_csv(TRANSFER/'aggregates/paired_comparison.csv')
+    show('Modelo v1 versus novo: métricas por seed e recorte', transfer_metrics, 50)
+    show('Modelo v1 versus novo: diferenças pareadas', transfer_paired, 50)
+    overall = transfer_metrics[(transfer_metrics.cohort_field == 'ALL') &
+                               (transfer_metrics.cohort_value == 'ALL')]
+    show('Validação externa completa: comparação direta', overall, 20)
+    if not overall.empty:
+        overall.pivot(index='seed', columns='model_version', values='f1_macro').plot.bar(figsize=(8, 4))
+        plt.title('Modelo v1 congelado versus finalista novo — mesmos 5.257 IDs')
+        plt.ylim(0, 1); plt.tight_layout(); plt.show()
+else:
+    print('Estudo ainda sem agregado completo; nenhum resultado parcial é tratado como conclusão.')
+""")
+
+md("""
+## 11. Referência dos artefatos e interpretação
 
 | Estudo | Unidade / população | Métricas principais |
 |---|---|---|
@@ -366,6 +407,7 @@ md("""
 | Piloto contextual | bloco/janela e conversa | classificação, concordância canônica, efeito por bloco, fidelidade, estabilidade, recortes |
 | Piloto micro | palavras/1–2 gramas; seed 42 | efeitos de trechos e controles aleatórios; **amostral** |
 | Array contextual completo | 7 representações × 2 modos × 2 splits | comparação congelado/retreinado quando os agregados estiverem completos |
+| Transferência v1 → dataset novo | conversa; três checkpoints antigos congelados | F1, precisão, recall, PR-AUC, confusão e diferenças pareadas por ID, fonte e metadado |
 
 Uma representação pode mudar a predição sem que o checkpoint tenha mudado.
 Compare a mesma seed e o mesmo ID. Os resultados externos são diagnósticos;

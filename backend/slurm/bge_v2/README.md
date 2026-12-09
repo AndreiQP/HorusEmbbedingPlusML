@@ -168,3 +168,53 @@ predições identificadas por amostra. A agregação gera `metrics.csv`,
 O notebook `backend/notebooks/bge_explainability.ipynb` lê esse cache e mostra
 progresso parcial quando a agregação ainda não estiver completa. Os jobs seguem
 os mesmos logs e e-mails da pipeline principal; `dl-01` permanece excluído.
+
+## Transferência dos finalistas v1 para a validação nova
+
+`machine_learning.bge_v2.v1_transfer` congela os três checkpoints BGE de
+`backend/experiment_results/transformer/finalists/bge/summary.json` (dataset
+anterior à ampliação) e infere sobre **todos os 5.257 registros** do Parquet de
+validação de `bge_new_dataset/v1`. Reutiliza os embeddings por mensagem, as
+últimas 100 mensagens e o limiar 0,5; não retreina nem calibra. Compara cada
+seed antiga à mesma seed do finalista novo nos mesmos IDs e rótulos.
+
+O manifesto registra os hashes do dataset, dos checkpoints antigos, dos
+finalistas novos e das predições novas. Cada seed salva predições por ID,
+métricas e `complete.json` por último. O agregado gera `metrics.csv` (geral,
+por fonte, metadados e faixas de comprimento), `paired_comparison.csv` e `predictions.parquet` em
+`results/bge_v2/v1_transfer/v1/aggregates`. Métricas sem ambas as classes
+são indefinidas, e o notebook `bge_v2.ipynb` só mostra o agregado como completo
+quando há `complete.json`.
+
+Depois de versionar no Windows e fazer pull no headnode, os comandos são:
+
+```bash
+# headnode: preparação CPU, depois conferir logs e manifesto
+ROOT="$HOME/HorusEmbbedingPlusML"
+NEW="$ROOT/backend/experiment_results/bge_new_dataset/v1"
+OLD="$ROOT/backend/experiment_results"
+cd "$ROOT"
+sbatch --export=ALL,HORUS_PROJECT_ROOT="$ROOT",HORUS_BGE_V2_ROOT="$NEW",HORUS_OLD_RESULTS="$OLD",HORUS_TRANSFER_ACTION=prepare \
+  backend/slurm/bge_v2/run_v1_transfer_cpu.sbatch
+
+# headnode: smoke curto em GPU, somente após a preparação COMPLETED (0:0)
+sbatch --export=ALL,HORUS_PROJECT_ROOT="$ROOT",HORUS_BGE_V2_ROOT="$NEW",HORUS_OLD_RESULTS="$OLD",HORUS_TRANSFER_ACTION=smoke,HORUS_TRANSFER_SEED=42 \
+  backend/slurm/bge_v2/run_v1_transfer_gpu.sbatch
+
+# headnode: após smoke/seed-42/complete.json e inspeção dos logs
+array_id=$(sbatch --parsable --array=0-2%2 \
+  --export=ALL,HORUS_PROJECT_ROOT="$ROOT",HORUS_BGE_V2_ROOT="$NEW",HORUS_OLD_RESULTS="$OLD",HORUS_TRANSFER_ACTION=task \
+  backend/slurm/bge_v2/run_v1_transfer_gpu.sbatch)
+sbatch --dependency="afterok:$array_id" \
+  --export=ALL,HORUS_PROJECT_ROOT="$ROOT",HORUS_BGE_V2_ROOT="$NEW",HORUS_OLD_RESULTS="$OLD",HORUS_TRANSFER_ACTION=aggregate \
+  backend/slurm/bge_v2/run_v1_transfer_cpu.sbatch
+```
+
+Os jobs GPU continuam excluindo `dl-01` até que as três placas do nó sejam
+validadas. Todos têm logs em `logs/%x-%j.{out,err}` e notificações `BEGIN,END,FAIL`.
+Se a fila GPU estiver longa, o mesmo `run_v1_transfer_cpu.sbatch` aceita
+`HORUS_TRANSFER_ACTION=smoke` ou `task` e `HORUS_TRANSFER_SEED=42` (ou o array
+`0-2`); nesse caso use `sbatch --time=04:00:00` para cada tarefa completa.
+Essa alternativa usa `env_py_3_12`, cuja disponibilidade de PyTorch, NumPy,
+pandas, PyArrow e scikit-learn foi conferida no headnode. O código e os comandos acima
+**não submetem jobs automaticamente**.
