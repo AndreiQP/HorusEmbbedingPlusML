@@ -916,7 +916,305 @@ else:
 """)
 
 md("""
-## 16. Referência dos artefatos e interpretação
+## 16. Cinco checkpoints retreinados — métricas completas e fontes
+
+Comparação dos cinco checkpoints solicitados, treinados com embeddings da
+representação correspondente. A tabela geral inclui validação interna, teste
+interno completo (8.383 conversas) e validação externa completa (5.257).
+As tabelas por `dataset_origin` usam somente os dois últimos splits e preservam
+suportes, TN/FP/FN/TP e todos os indicadores calculáveis. As fontes são
+diferentes entre os splits. `NaN` significa métrica **indefinida**, sobretudo
+quando a fonte contém apenas Ham ou apenas Scam; não significa zero.
+
+O notebook lê predições e metadados do namespace `bge_new_dataset/v1` no
+headnode. O snapshot compacto em `deliverables` permite reproduzir esta seção
+no Windows sem tocar nos Parquets antigos de `backend/datasets`.
+""")
+code(r"""
+from sklearn.metrics import (f1_score, precision_score, recall_score,
+                             average_precision_score, roc_auc_score)
+
+SELECTED_MODELS = [
+    ('chronological_window_4', 62, 'Deslizante 4 · seed 62'),
+    ('chronological_window_5', 42, 'Deslizante 5 · seed 42'),
+    ('chronological_window_6', 62, 'Deslizante 6 · seed 62'),
+    ('chronological_window_8', 62, 'Deslizante 8 · seed 62'),
+    ('speaker_block_4', 62, 'Interlocutor 4 · seed 62'),
+]
+SELECTED_ORDER = [label for _, _, label in SELECTED_MODELS]
+SELECTED_SNAPSHOT = REPO/'deliverables/bge_selected_models_snapshot_2026-12-10'
+SELECTED_META_SNAPSHOT = REPO/'deliverables/bge_selected_models_metadata_2026-12-10.csv'
+selected_archive = REPO/'deliverables/bge_selected_models_snapshot_2026-12-10.zip'
+if selected_archive.is_file():
+    import atexit, shutil, tempfile, zipfile
+    selected_temp = Path(tempfile.mkdtemp(prefix='bge_selected_models_'))
+    with zipfile.ZipFile(selected_archive) as archive:
+        archive.extractall(selected_temp)
+    atexit.register(shutil.rmtree, selected_temp, ignore_errors=True)
+    SELECTED_SNAPSHOT = selected_temp/'bge_selected_models_snapshot_2026-12-10'
+    SELECTED_META_SNAPSHOT = selected_temp/'bge_selected_models_metadata_2026-12-10.csv'
+META_COLUMNS = ['id','label','dataset_origin','category','subcategory','scenario',
+                'semantic_origin','origin','quality_status','n_messages']
+METRIC_COLUMNS = ['accuracy','f1_macro','f1_scam','precision_macro','recall_macro',
+                  'precision_scam','recall_scam','pr_auc','roc_auc','TN','FP','FN','TP']
+COUNT_BY_SPLIT = {'test_internal':8383,'validation':5257}
+
+def selected_paths(rep, seed, split=None):
+    live = CONTEXT/'models'/rep/f'seed-{seed}'
+    filename = 'metrics.json' if split is None else f'predictions_{split}.parquet'
+    if (live/filename).is_file():
+        return live/filename
+    suffix = 'metrics.json' if split is None else f'{split}.parquet'
+    return SELECTED_SNAPSHOT/f'{rep}_seed-{seed}_{suffix}'
+
+required = [selected_paths(rep, seed, split)
+            for rep, seed, _ in SELECTED_MODELS
+            for split in (None,'test_internal','validation')]
+missing = [path for path in required if not path.is_file()]
+live_meta = RUN_ROOT/'datasets'
+source_files = {
+    'test_internal':live_meta/'dataset_train/processed/messages_transformer/bge_chunks.parquet',
+    'validation':live_meta/'dataset_validation/processed/messages_transformer/bge_chunks.parquet',
+}
+selected_metadata = pd.DataFrame()
+selected_overall = pd.DataFrame()
+selected_cohorts = pd.DataFrame()
+selected_predictions = pd.DataFrame()
+if missing:
+    print('Checkpoint(s) ou predições ausentes; seção parcial:', [str(p) for p in missing])
+elif all(path.is_file() for path in source_files.values()):
+    test_ids = set(map(str, split_manifest.get('test_ids', [])))
+    train_meta = pd.read_parquet(source_files['test_internal'], columns=META_COLUMNS)
+    train_meta = train_meta[train_meta.id.astype(str).isin(test_ids)].copy()
+    train_meta['split'] = 'test_internal'
+    external_meta = pd.read_parquet(source_files['validation'], columns=META_COLUMNS)
+    external_meta['split'] = 'validation'
+    selected_metadata = pd.concat([train_meta, external_meta], ignore_index=True)
+    print('Proveniência: Parquets do dataset novo no headnode.')
+elif SELECTED_META_SNAPSHOT.is_file():
+    selected_metadata = pd.read_csv(SELECTED_META_SNAPSHOT, encoding='utf-8-sig')
+    print('Proveniência: snapshot compacto do dataset novo no Windows.')
+else:
+    print('Metadados do dataset novo indisponíveis; seção parcial.')
+
+def selected_cohort_metrics(group):
+    y = group.label.to_numpy(int)
+    prediction = group.predicted_label.to_numpy(int)
+    probability = group.probability_scam.to_numpy(float)
+    tn = int(((y == 0) & (prediction == 0)).sum())
+    fp = int(((y == 0) & (prediction == 1)).sum())
+    fn = int(((y == 1) & (prediction == 0)).sum())
+    tp = int(((y == 1) & (prediction == 1)).sum())
+    both_classes = (tn + fp > 0) and (tp + fn > 0)
+    return {
+        'support':len(group), 'support_ham':tn + fp, 'support_scam':tp + fn,
+        'TN':tn, 'FP':fp, 'FN':fn, 'TP':tp,
+        'accuracy':float((prediction == y).mean()),
+        'f1_macro':float(f1_score(y,prediction,average='macro')) if both_classes else np.nan,
+        'f1_scam':float(f1_score(y,prediction,pos_label=1)) if tp + fn else np.nan,
+        'precision_macro':float(precision_score(y,prediction,average='macro',zero_division=0)) if both_classes else np.nan,
+        'recall_macro':float(recall_score(y,prediction,average='macro',zero_division=0)) if both_classes else np.nan,
+        'precision_scam':tp / (tp + fp) if tp + fp else np.nan,
+        'recall_scam':tp / (tp + fn) if tp + fn else np.nan,
+        'recall_ham':tn / (tn + fp) if tn + fp else np.nan,
+        'pr_auc':float(average_precision_score(y,probability)) if both_classes else np.nan,
+        'roc_auc':float(roc_auc_score(y,probability)) if both_classes else np.nan,
+        'single_class':not both_classes,
+    }
+
+if not selected_metadata.empty and not missing:
+    selected_metadata['id'] = selected_metadata.id.astype(str)
+    for split, expected in COUNT_BY_SPLIT.items():
+        part = selected_metadata[selected_metadata.split.eq(split)]
+        if len(part) != expected or part.id.nunique() != expected or not part.label.isin((0,1)).all():
+            raise ValueError(f'Metadados inválidos em {split}: {len(part)} registros')
+    overall_rows, cohort_rows, prediction_frames = [], [], []
+    for rep, seed, label in SELECTED_MODELS:
+        record = read_json(selected_paths(rep, seed))
+        metrics = record.get('metrics', {})
+        if set(('internal_validation','test_internal','validation')) - set(metrics):
+            raise ValueError(f'Métricas incompletas: {label}')
+        for split in ('internal_validation','test_internal','validation'):
+            stored = metrics[split]
+            row = {'model':label,'representation':rep,'seed':seed,'split':split,
+                   'support':sum(int(stored[name]) for name in ('TN','FP','FN','TP')),
+                   'support_ham':int(stored['TN'])+int(stored['FP']),
+                   'support_scam':int(stored['TP'])+int(stored['FN']),
+                   'best_epoch':record.get('best_epoch'),
+                   'stopped_epoch':record.get('stopped_epoch')}
+            row.update({name:stored.get(name) for name in METRIC_COLUMNS})
+            overall_rows.append(row)
+        for split in COUNT_BY_SPLIT:
+            predictions = read_parquet(selected_paths(rep, seed, split),
+                columns=['sample_id','label','predicted_label','probability_scam'])
+            predictions['sample_id'] = predictions.sample_id.astype(str)
+            metadata = (selected_metadata[selected_metadata.split.eq(split)]
+                .rename(columns={'id':'sample_id','label':'label_metadata'})
+                .drop(columns='split'))
+            joined = predictions.merge(metadata, on='sample_id', validate='one_to_one')
+            if (len(joined) != COUNT_BY_SPLIT[split] or
+                predictions.sample_id.nunique() != COUNT_BY_SPLIT[split] or
+                not joined.label.eq(joined.label_metadata).all()):
+                raise ValueError(f'IDs, rótulos ou cobertura desalinhados: {label}/{split}')
+            check = selected_cohort_metrics(joined)
+            stored = metrics[split]
+            for key in METRIC_COLUMNS:
+                if key in ('TN','FP','FN','TP'):
+                    if check[key] != int(stored[key]):
+                        raise ValueError(f'Confusão divergente: {label}/{split}/{key}')
+                elif pd.notna(check[key]) and stored.get(key) is not None:
+                    if abs(check[key] - float(stored[key])) > 0.00011:
+                        raise ValueError(f'Métrica divergente: {label}/{split}/{key}')
+            joined['model'] = label
+            joined['split'] = split
+            prediction_frames.append(joined)
+            for source, part in joined.groupby('dataset_origin',dropna=False):
+                cohort_rows.append({'model':label,'representation':rep,'seed':seed,
+                    'split':split,'dataset_origin':str(source),
+                    **selected_cohort_metrics(part)})
+    selected_overall = pd.DataFrame(overall_rows)
+    selected_cohorts = pd.DataFrame(cohort_rows)
+    selected_predictions = pd.concat(prediction_frames,ignore_index=True)
+    if len(selected_cohorts) != 5 * (7 + 5):
+        raise ValueError('Fontes internas ou externas ausentes dos recortes')
+    for split, expected in COUNT_BY_SPLIT.items():
+        for model, group in selected_cohorts[selected_cohorts.split.eq(split)].groupby('model'):
+            if group.support.sum() != expected:
+                raise ValueError(f'Suporte por fonte incompleto: {model}/{split}')
+    show('Métricas completas dos cinco checkpoints por split',
+         selected_overall[['model','split','support','support_ham','support_scam',
+             *METRIC_COLUMNS,'best_epoch','stopped_epoch']]
+         .round(4).sort_values(['model','split']),100)
+    for split, title in [('test_internal','Teste interno completo'),
+                         ('validation','Validação externa completa')]:
+        show(f'{title}: todas as métricas por dataset_origin',
+             selected_cohorts[selected_cohorts.split.eq(split)][
+                 ['model','dataset_origin','support','support_ham','support_scam',
+                  'accuracy','f1_macro','f1_scam','precision_macro','recall_macro',
+                  'precision_scam','recall_scam','recall_ham','pr_auc','roc_auc',
+                  'TN','FP','FN','TP','single_class']]
+             .round(4).sort_values(['dataset_origin','model']),100)
+""")
+
+md("""
+## 17. Painel visual — cinco modelos retreinados e datasets
+
+Os gráficos comparam apenas checkpoints **retreinados** nas representações
+indicadas. Nas comparações por fonte, a cor representa taxa e cada célula exibe
+seu suporte; células vazias indicam classe ausente. As fontes internas e externas
+são mostradas separadamente. As diferenças frente ao vanilla usam a **mesma
+seed e o mesmo split** e se referem à população completa, não à amostra do piloto.
+""")
+code(r"""
+if not selected_overall.empty:
+    view = selected_overall[selected_overall.split.isin(('test_internal','validation'))].copy()
+    view['split_label'] = view.split.map({'test_internal':'Teste interno',
+                                          'validation':'Validação externa'})
+    fig, axes = plt.subplots(2, 2, figsize=(17, 9))
+    for ax, (metric, title) in zip(axes.flat,
+        [('f1_macro','F1 macro'),('f1_scam','F1 Scam'),
+         ('pr_auc','PR-AUC'),('recall_scam','Recall Scam')]):
+        sns.barplot(data=view,x='model',y=metric,hue='split_label',ax=ax,
+                    order=SELECTED_ORDER,palette=['#93c5fd','#1d4ed8'])
+        ax.set(title=title,xlabel='',ylabel='Valor',ylim=(0,1))
+        ax.legend(title='Conjunto')
+        ax.tick_params(axis='x',rotation=25)
+    fig.suptitle('Cinco modelos retreinados — desempenho interno e externo',y=1.02)
+    finish(fig)
+
+    external = view[view.split.eq('validation')].set_index('model').reindex(SELECTED_ORDER)
+    fig, axes = plt.subplots(1, 2, figsize=(16, 5))
+    external[['TN','FP','FN','TP']].plot.bar(stacked=True,ax=axes[0],
+        color=['#16a34a','#ef4444','#f59e0b','#2563eb'])
+    axes[0].set(title='Confusão nos mesmos 5.257 IDs externos',xlabel='',ylabel='Conversas')
+    external[['FP','FN']].plot.bar(ax=axes[1],color=['#ef4444','#f59e0b'])
+    axes[1].set(title='Erros por tipo: falsos alarmes e golpes perdidos',
+                xlabel='',ylabel='Conversas')
+    for ax in axes: ax.tick_params(axis='x',rotation=25)
+    finish(fig)
+
+    baseline_rows = []
+    for seed in sorted(set(view.seed)):
+        entry = next((item for item in finalist_summary.get('seeds',[])
+                      if item['seed'] == seed),None)
+        if entry:
+            for split, source in [('test_internal','test'),('validation','validation')]:
+                baseline_rows.append({'seed':seed,'split':split,
+                    **{key:entry[source].get(key) for key in
+                       ('f1_macro','pr_auc','precision_scam','recall_scam','FP','FN')}})
+    baseline = pd.DataFrame(baseline_rows)
+    if not baseline.empty:
+        matched = view.merge(baseline,on=['seed','split'],suffixes=('','_vanilla'),
+                             validate='many_to_one')
+        for metric in ('f1_macro','pr_auc','precision_scam','recall_scam','FP','FN'):
+            matched[f'delta_{metric}'] = matched[metric] - matched[f'{metric}_vanilla']
+        show('Diferenças para o vanilla da mesma seed',
+             matched[['model','split','delta_f1_macro','delta_pr_auc',
+                      'delta_precision_scam','delta_recall_scam','delta_FP','delta_FN']]
+             .round(4).sort_values(['split','model']),100)
+        fig, axes = plt.subplots(1, 2, figsize=(16, 5))
+        for ax, metric, title in [(axes[0],'delta_f1_macro','Δ F1 macro'),
+                                  (axes[1],'delta_pr_auc','Δ PR-AUC')]:
+            sns.barplot(data=matched,x='model',y=metric,hue='split_label',ax=ax,
+                        order=SELECTED_ORDER,palette=['#93c5fd','#1d4ed8'])
+            ax.axhline(0,color='black',linewidth=1)
+            ax.set(title=f'{title} frente ao vanilla da mesma seed',xlabel='',ylabel='Diferença')
+            ax.legend(title='Conjunto')
+            ax.tick_params(axis='x',rotation=25)
+        finish(fig)
+
+if not selected_cohorts.empty:
+    for split, title in [('test_internal','Teste interno'),
+                         ('validation','Validação externa')]:
+        part = selected_cohorts[selected_cohorts.split.eq(split)]
+        fig, axes = plt.subplots(1, 2, figsize=(18, max(5,len(part.dataset_origin.unique())*.65)),
+                                 sharey=False)
+        for ax, metric, support, heading in [
+            (axes[0],'recall_ham','support_ham','Recall Ham / especificidade'),
+            (axes[1],'recall_scam','support_scam','Recall Scam / sensibilidade')]:
+            values = part.pivot(index='dataset_origin',columns='model',values=metric)
+            counts = part.pivot(index='dataset_origin',columns='model',values=support)
+            values = values.reindex(columns=SELECTED_ORDER).dropna(how='all')
+            counts = counts.reindex(index=values.index,columns=values.columns)
+            annotations = values.copy().astype(object)
+            for source in values.index:
+                for model in values.columns:
+                    value = values.loc[source,model]
+                    annotations.loc[source,model] = (f'{value:.2f}\n(n={int(counts.loc[source,model])})'
+                        if pd.notna(value) else '')
+            sns.heatmap(values,annot=annotations,fmt='',vmin=0,vmax=1,cmap='YlGnBu',
+                        ax=ax,cbar=ax is axes[1])
+            ax.set(title=f'{heading} — {title}',xlabel='',ylabel='Fonte')
+            ax.tick_params(axis='x',rotation=25)
+        finish(fig)
+
+        mixed = part[~part.single_class]
+        if not mixed.empty:
+            fig, axes = plt.subplots(1, 2, figsize=(18, max(4,len(mixed.dataset_origin.unique())*.7)))
+            for ax, metric, heading in [(axes[0],'f1_macro','F1 macro'),
+                                        (axes[1],'pr_auc','PR-AUC')]:
+                pivot = mixed.pivot(index='dataset_origin',columns='model',values=metric)
+                pivot = pivot.reindex(columns=SELECTED_ORDER)
+                sns.heatmap(pivot,annot=True,fmt='.2f',vmin=0,vmax=1,cmap='YlGnBu',
+                            ax=ax,cbar=ax is axes[1])
+                ax.set(title=f'{heading} por fonte com duas classes — {title}',
+                       xlabel='',ylabel='Fonte')
+                ax.tick_params(axis='x',rotation=25)
+            finish(fig)
+
+        fig, axes = plt.subplots(1, 2, figsize=(18, max(5,len(part.dataset_origin.unique())*.65)))
+        for ax, metric, heading in [(axes[0],'FP','Ham classificados como Scam'),
+                                    (axes[1],'FN','Scam classificados como Ham')]:
+            pivot = part.pivot(index='dataset_origin',columns='model',values=metric)
+            pivot = pivot.reindex(columns=SELECTED_ORDER)
+            sns.heatmap(pivot,annot=True,fmt='d',cmap='OrRd',ax=ax,cbar=ax is axes[1])
+            ax.set(title=f'{heading} — {title}',xlabel='',ylabel='Fonte')
+            ax.tick_params(axis='x',rotation=25)
+        finish(fig)
+""")
+
+md("""
+## 18. Referência dos artefatos e interpretação
 
 | Estudo | Unidade / população | Métricas principais |
 |---|---|---|
@@ -928,6 +1226,7 @@ md("""
 | Piloto micro | palavras/1–2 gramas; seed 42 | efeitos de trechos e controles aleatórios; **amostral** |
 | Array contextual completo | 7 representações × 2 modos × 2 splits | comparação congelado/retreinado quando os agregados estiverem completos |
 | Transferência v1 → dataset novo | conversa; três checkpoints antigos congelados | F1, precisão, recall, PR-AUC, confusão e diferenças pareadas por ID, fonte e metadado |
+| Cinco checkpoints retreinados | conversa; teste interno e validação externa completos | todas as métricas, TP/TN/FP/FN por `dataset_origin`, diferença para vanilla da mesma seed |
 
 Uma representação pode mudar a predição sem que o checkpoint tenha mudado.
 Compare a mesma seed e o mesmo ID. Os resultados externos são diagnósticos;
