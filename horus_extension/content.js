@@ -306,21 +306,15 @@ function reconcileChronology(state, visibleItems) {
 
 function buildTurns(state) {
     const turns = [];
-    let current = null;
     for (const balloonId of state.chronologicalIds) {
         const message = state.messages.get(balloonId);
         if (!message) continue;
-        if (!current || current.speaker !== message.speaker) {
-            if (current) turns.push(current);
-            current = {
-                turnId: `turn:${balloonId}`,
-                speaker: message.speaker,
-                balloons: []
-            };
-        }
-        current.balloons.push({ balloonId, text: message.originalText });
+        turns.push({
+            turnId: `turn:${balloonId}`,
+            speaker: message.speaker,
+            balloons: [{ balloonId, text: message.originalText }]
+        });
     }
-    if (current) turns.push(current);
     return turns.slice(-100);
 }
 
@@ -459,7 +453,10 @@ function applyWhatsappAnnotations(state, visibleItems) {
             const visible = visibleById.get(balloonId);
             if (!visible?.domElement) continue;
             visible.domElement.dataset.horusScamMessage = stateName;
-            visible.domElement.dataset.horusScamRank = String(item.rank || "");
+            const previousRank = Number(visible.domElement.dataset.horusScamRank);
+            if (!previousRank || item.rank < previousRank) {
+                visible.domElement.dataset.horusScamRank = String(item.rank || "");
+            }
             decoratedBalloonElements.add(visible.domElement);
         }
 
@@ -489,7 +486,7 @@ function renderExplanation(result, stale = false) {
 
 async function pollExplanation(pollUrl, context) {
     const startedAt = Date.now();
-    while (Date.now() - startedAt < 10 * 60 * 1000) {
+    while (Date.now() - startedAt < 30 * 60 * 1000) {
         await new Promise((resolve) => setTimeout(resolve, Date.now() - startedAt < 30000 ? 2000 : 5000));
         let result;
         try {
@@ -549,7 +546,7 @@ async function sendDeepAnalysis(trigger = { category: "manual", matchedText: "ma
 
     let result;
     try {
-        result = await callApi("/api/analyse_history", "POST", {
+        result = await callApi("/api/analyse_history_window6", "POST", {
             apiVersion: "v1",
             ...context,
             trigger,
@@ -593,7 +590,7 @@ async function sendDeepAnalysis(trigger = { category: "manual", matchedText: "ma
     }
 
     setAnalysisStatus(
-        `Scam ${(probability * 100).toFixed(1)}% — identificando trechos (${device})`,
+        `Scam ${(probability * 100).toFixed(1)}% — identificando janelas e palavras (${device})`,
         "#e74c3c",
         context.chatId
     );

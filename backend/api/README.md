@@ -4,6 +4,15 @@ API Flask que serve o modelo operacional Horus: BGE-M3 para codificação de cad
 o Transformer finalista da seed 42 para classificação da conversa. Quando a previsão é
 Scam, a mesma instância produz explicabilidade hierárquica por perturbação.
 
+A extensão usa a rota contextual `POST /api/analyse_history_window6`, com o
+checkpoint retreinado `chronological_window_6` da seed 62. Ela codifica cada
+janela de seis mensagens com BGE-M3 normalizado e usa passo 1. A oclusão é feita
+por janela, com a mesma rede da predição; os resultados referenciam todos os
+balões da janela. Nas janelas pró-Scam mais influentes, a API testa trechos de
+uma a cinco palavras dentro de cada mensagem, recodifica a janela alterada e
+retorna o melhor trecho pró-Scam com offsets do balão. A rota canônica acima
+continua disponível para os demais clientes.
+
 ## Arquitetura
 
 O processo carrega uma única vez:
@@ -33,6 +42,8 @@ Variáveis aceitas:
 | `HORUS_DEVICE` | `auto` | `auto`, `cuda` ou `cpu`. CUDA é preferida e CPU é fallback. |
 | `HORUS_BGE_CHECKPOINT_ROOT` | busca padrão do projeto | Raiz dos resultados do Transformer. |
 | `HORUS_BGE_MODEL` | `BAAI/bge-m3` | Nome ou caminho local do encoder. |
+| `HORUS_BGE_V2_ROOT` | `backend/experiment_results/bge_new_dataset/v1` | Raiz do estudo novo para localizar o checkpoint contextual. |
+| `HORUS_CONTEXT_MODEL_ROOT` | derivada de `HORUS_BGE_V2_ROOT` | Raiz alternativa de `context_blocks`, contendo `models/chronological_window_6/seed-62/model.pth`. |
 | `HORUS_EXPLANATION_TTL_SECONDS` | `1800` | Tempo de retenção dos jobs concluídos em memória. |
 | `HF_HUB_OFFLINE` | não definido | Use `1` no cluster sem acesso ao Hugging Face Hub. |
 | `TRANSFORMERS_OFFLINE` | não definido | Use `1` junto com o cache local do checkpoint. |

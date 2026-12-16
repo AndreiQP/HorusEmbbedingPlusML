@@ -8,6 +8,7 @@ import os
 import threading
 import time
 import uuid
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
@@ -20,6 +21,13 @@ from machine_learning.studies.hierarchical_perturbation import (
     load_bge_encoder,
     load_bge_finalist_model,
     parse_conversation,
+)
+from machine_learning.studies.context_block_explainability import (
+    _compose_block,
+    _infer_replacements,
+    _infer_same_length,
+    generate_block_word_perturbations,
+    load_context_model,
 )
 
 
@@ -378,6 +386,192 @@ class BGERuntime:
         return self._with_fallback(operation)
 
 
+class Window6Runtime(BGERuntime):
+    """Online inference with the retrained chronological window-6 checkpoint."""
+
+    seed = 62
+    representation = "chronological_window_6"
+    model_name_label = "bge-transformer-chronological-window-6"
+
+    def __init__(self, *, context_root: str | Path | None = None, **kwargs):
+        run_root = Path(os.getenv("HORUS_BGE_V2_ROOT") or (
+            Path(__file__).resolve().parents[1] / "experiment_results" / "bge_new_dataset" / "v1"
+        ))
+        self.context_root = Path(context_root) if context_root else (
+            run_root / "results" / "transformer" / "studies"
+            / "hierarchical_explainability" / "context_blocks"
+        )
+        super().__init__(**kwargs)
+
+    @classmethod
+    def from_environment(cls) -> "Window6Runtime":
+        return cls(
+            context_root=os.getenv("HORUS_CONTEXT_MODEL_ROOT") or None,
+            model_name=os.getenv("HORUS_BGE_MODEL") or None,
+            device_preference=os.getenv("HORUS_DEVICE", "auto"),
+        )
+
+    def _build(self, device: str) -> None:
+        import torch
+
+        checkpoint = self.context_root / "models" / self.representation / "seed-62" / "model.pth"
+        if not checkpoint.is_file():
+            raise FileNotFoundError(f"Checkpoint Deslizante 6 seed 62 ausente: {checkpoint}")
+        torch_device = torch.device(device)
+        model, metadata = load_context_model(
+            self.representation, self.seed, "retrained",
+            output_root=self.context_root, device=torch_device,
+        )
+        encoder = load_bge_encoder(device=torch_device, model_name=self.model_name)
+        self.model = model
+        self.encoder = encoder
+        self.model_metadata = metadata
+        self.torch_device = torch_device
+        self.device = device
+
+    def _blocks(self, conversation: CanonicalConversation):
+        turns = conversation.model_turns()
+        groups = ([turns] if len(turns) < 6 else [
+            turns[start:start + 6] for start in range(len(turns) - 5)
+        ])
+        return [
+            _compose_block(self.representation, group, block_index=index, expected_size=6)
+            for index, group in enumerate(groups)
+        ]
+
+    def _encode(self, texts: list[str]) -> np.ndarray:
+        vectors = np.asarray(self.encoder.encode(
+            texts, batch_size=16, show_progress_bar=False,
+            convert_to_numpy=True, normalize_embeddings=True,
+        ), dtype=np.float32)
+        if vectors.ndim != 2 or vectors.shape != (len(texts), 1024) or not np.isfinite(vectors).all():
+            raise RuntimeError(f"Embeddings BGE inválidos para janelas: {vectors.shape}")
+        return vectors
+
+    def predict(self, conversation: CanonicalConversation) -> PredictionSnapshot:
+        def operation() -> PredictionSnapshot:
+            blocks = self._blocks(conversation)
+            embeddings = self._encode([block.text for block in blocks])
+            logits, probabilities = _infer_same_length(
+                self.model, embeddings[None, :, :], self.torch_device,
+            )
+            return PredictionSnapshot(
+                logit=float(logits[0]), probability=float(probabilities[0]),
+                embeddings=embeddings, device=self.device,
+            )
+
+        return self._with_fallback(operation)
+
+    def _word_spans(
+        self,
+        conversation: CanonicalConversation,
+        blocks,
+        original: np.ndarray,
+        baseline_logit: float,
+        ranked: list[int],
+    ) -> dict[int, dict[str, Any]]:
+        """Find the strongest pro-Scam n-gram in each selected fixed window."""
+        best: dict[int, dict[str, Any]] = {}
+        for index in ranked:
+            candidates = generate_block_word_perturbations(blocks[index], max_ngram=MAX_NGRAM)
+            for start in range(0, len(candidates), 32):
+                batch = candidates[start:start + 32]
+                vectors = self._encode([row["perturbed_text"] for row in batch])
+                changed_logits, _ = _infer_replacements(
+                    self.model, original, [index] * len(batch), vectors, self.torch_device,
+                )
+                for row, changed_logit in zip(batch, changed_logits):
+                    effect = baseline_logit - float(changed_logit)
+                    if effect <= 1e-4:
+                        continue
+                    turn = conversation.turns[int(row["message_model_index"])]
+                    span_row = {
+                        "span_text": row["span_text"],
+                        "start_char": row["start_char"],
+                        "end_char": row["end_char"],
+                        "delta_logit": effect,
+                        "direction": "scam",
+                    }
+                    current = best.get(index)
+                    if current is None or (
+                        effect > current["delta_logit"]
+                        or (effect == current["delta_logit"] and row["ngram_size"] < current["ngram_size"])
+                    ):
+                        best[index] = {
+                            **span_row,
+                            "ngram_size": int(row["ngram_size"]),
+                            "turn": turn,
+                        }
+        return best
+
+    def explain(self, conversation: CanonicalConversation, original_embeddings: np.ndarray) -> dict[str, Any]:
+        def operation() -> dict[str, Any]:
+            blocks = self._blocks(conversation)
+            original = np.asarray(original_embeddings, dtype=np.float32)
+            if original.shape != (len(blocks), 1024):
+                raise ValueError("Vetores e blocos deslizantes desalinhados")
+            baseline_logits, baseline_probabilities = _infer_same_length(
+                self.model, original[None, :, :], self.torch_device,
+            )
+            neutral = self._encode([block.neutral_text for block in blocks])
+            changed_logits, _ = _infer_replacements(
+                self.model, original, range(len(blocks)), neutral, self.torch_device,
+            )
+            effects = baseline_logits[0] - changed_logits
+            ranked = sorted(
+                (index for index, effect in enumerate(effects) if effect > 1e-4),
+                key=lambda index: (-effects[index], index),
+            )[:TOP_MESSAGES]
+            maximum = max((float(effects[index]) for index in ranked), default=0.0)
+            spans = self._word_spans(
+                conversation, blocks, original, float(baseline_logits[0]), ranked,
+            )
+            span_maximum = max((row["delta_logit"] for row in spans.values()), default=0.0)
+            items = []
+            for rank, index in enumerate(ranked, 1):
+                block = blocks[index]
+                included_turns = [conversation.turns[i] for i in block.message_model_indices]
+                span_row = spans.get(index)
+                span_payload = (
+                    _online_span_payload(span_row["turn"], span_row, span_maximum)
+                    if span_row else None
+                )
+                items.append({
+                    "rank": rank,
+                    "message": {
+                        "modelIndex": index,
+                        "turnId": f"window:{index}",
+                        "speaker": "Janela de 6 mensagens",
+                        "text": block.text,
+                        "balloonIds": list(dict.fromkeys(
+                            balloon_id for turn in included_turns for balloon_id in turn.balloon_ids
+                        )),
+                        "direction": "scam",
+                        "deltaLogit": float(effects[index]),
+                        "relativeImpact": _relative(float(effects[index]), maximum),
+                        "classSupportDelta": float(effects[index]),
+                        "supportedClass": "scam",
+                        "rankingPolicy": "decision_supporting",
+                    },
+                    "span": span_payload,
+                    "dangerousSpan": span_payload,
+                })
+            return {
+                "device": self.device,
+                "representation": self.representation,
+                "explanationUnit": "window",
+                "rankingPolicy": "decision_supporting",
+                "baseline": {
+                    "logit": float(baseline_logits[0]),
+                    "probabilityScam": float(baseline_probabilities[0]),
+                    "predictedLabel": int(baseline_probabilities[0] >= 0.5),
+                },
+                "items": items,
+            }
+
+        return self._with_fallback(operation)
+
+
 def _relative(value: float, maximum: float) -> float:
     return float(abs(value) / maximum) if maximum > 0 else 0.0
 
@@ -638,8 +832,10 @@ class OnlineExplainabilityService:
         runtime: Any,
         *,
         queue: ExplanationJobQueue | None = None,
+        poll_url_prefix: str = "/api/explanations",
     ):
         self.runtime = runtime
+        self.poll_url_prefix = poll_url_prefix.rstrip("/")
         ttl = int(os.getenv("HORUS_EXPLANATION_TTL_SECONDS", DEFAULT_JOB_TTL_SECONDS))
         self.queue = queue or ExplanationJobQueue(ttl_seconds=ttl)
 
@@ -647,10 +843,15 @@ class OnlineExplainabilityService:
     def from_environment(cls) -> "OnlineExplainabilityService":
         return cls(BGERuntime.from_environment())
 
+    @classmethod
+    def window6_from_environment(cls) -> "OnlineExplainabilityService":
+        return cls(Window6Runtime.from_environment(), poll_url_prefix="/api/explanations/window6")
+
     def _cache_key(self, conversation: CanonicalConversation) -> str:
         payload = {
             **conversation.cache_payload(),
             "seed": int(getattr(self.runtime, "seed", 42)),
+            "representation": getattr(self.runtime, "representation", "canonical_message"),
             "top_messages": TOP_MESSAGES,
             "max_ngram": MAX_NGRAM,
         }
@@ -669,9 +870,10 @@ class OnlineExplainabilityService:
             "probabilidade": prediction.probability,
             "isScam": is_scam,
             "model": {
-                "name": "bge-transformer",
+                "name": getattr(self.runtime, "model_name_label", "bge-transformer"),
                 "seed": int(getattr(self.runtime, "seed", 42)),
                 "device": prediction.device,
+                "representation": getattr(self.runtime, "representation", "canonical_message"),
             },
         }
         if not is_scam:
@@ -690,7 +892,7 @@ class OnlineExplainabilityService:
         response["explanation"] = {
             "status": "queued",
             "jobId": job_id,
-            "pollUrl": f"/api/explanations/{job_id}",
+            "pollUrl": f"{self.poll_url_prefix}/{job_id}",
             "reused": reused,
         }
         return response

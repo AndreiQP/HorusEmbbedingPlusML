@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ from api.explainability_service import (
     ExplanationJobQueue,
     OnlineExplainabilityService,
     PredictionSnapshot,
+    Window6Runtime,
     canonicalize_payload,
     format_online_explanation,
 )
@@ -227,3 +229,79 @@ def test_flask_contract_returns_202_while_job_is_available() -> None:
         assert status.get_json()["analysisId"] == "analysis-1"
     finally:
         queue.shutdown()
+
+
+def test_window6_runtime_uses_six_messages_and_maps_occlusion_to_balloons() -> None:
+    import torch
+
+    class Encoder:
+        def __init__(self):
+            self.calls = []
+
+        def encode(self, texts, **kwargs):
+            self.calls.append((list(texts), kwargs))
+            vectors = np.zeros((len(texts), 1024), dtype=np.float32)
+            vectors[:, 0] = [text.count("golpe") for text in texts]
+            return vectors
+
+    class Model(torch.nn.Module):
+        def forward(self, values):
+            return values[:, :, 0].sum(dim=1)
+
+    runtime = Window6Runtime.__new__(Window6Runtime)
+    runtime._lock = threading.RLock()
+    runtime.device = "cpu"
+    runtime.torch_device = torch.device("cpu")
+    runtime.encoder = Encoder()
+    runtime.model = Model()
+    turns = [{
+        "turnId": f"turn:b{i}", "speaker": "Suspect" if i % 2 else "Innocent",
+        "balloons": [{"balloonId": f"b{i}", "text": "golpe" if i == 6 else f"fala {i}"}],
+    } for i in range(7)]
+    conversation = canonicalize_payload({**_payload(), "turns": turns})
+
+    prediction = runtime.predict(conversation)
+    assert prediction.embeddings.shape == (2, 1024)
+    assert prediction.probability > 0.5
+    assert runtime.encoder.calls[0][0] == [
+        "\n".join(turn.model_text for turn in conversation.turns[:6]),
+        "\n".join(turn.model_text for turn in conversation.turns[1:7]),
+    ]
+    assert all(call[1]["normalize_embeddings"] for call in runtime.encoder.calls)
+
+    explanation = runtime.explain(conversation, prediction.embeddings)
+    assert explanation["explanationUnit"] == "window"
+    assert explanation["items"][0]["message"]["balloonIds"] == [f"b{i}" for i in range(1, 7)]
+    assert explanation["items"][0]["dangerousSpan"]["text"] == "golpe"
+    assert explanation["items"][0]["dangerousSpan"]["balloonReferences"] == [
+        {"balloonId": "b6", "startChar": 0, "endChar": 5, "text": "golpe"}
+    ]
+    assert explanation["items"][0]["span"] == explanation["items"][0]["dangerousSpan"]
+
+
+def test_extension_window6_route_uses_its_own_service_and_poll_url() -> None:
+    class WindowRuntime(FakeRuntime):
+        seed = 62
+        representation = "chronological_window_6"
+        model_name_label = "bge-transformer-chronological-window-6"
+
+    canonical_queue = ExplanationJobQueue(ttl_seconds=30)
+    window_queue = ExplanationJobQueue(ttl_seconds=30)
+    canonical = OnlineExplainabilityService(FakeRuntime(0.2), queue=canonical_queue)
+    window = OnlineExplainabilityService(
+        WindowRuntime(0.9), queue=window_queue,
+        poll_url_prefix="/api/explanations/window6",
+    )
+    client = create_app(canonical, window).test_client()
+    try:
+        response = client.post("/api/analyse_history_window6", json=_payload())
+        assert response.status_code == 200
+        body = response.get_json()
+        assert body["model"]["seed"] == 62
+        assert body["model"]["representation"] == "chronological_window_6"
+        assert body["explanation"]["pollUrl"].startswith("/api/explanations/window6/")
+        assert client.get(body["explanation"]["pollUrl"]).status_code in {200, 202}
+        assert client.post("/api/analyse_history", json=_payload()).get_json()["isScam"] is False
+    finally:
+        canonical_queue.shutdown()
+        window_queue.shutdown()

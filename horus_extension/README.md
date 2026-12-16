@@ -9,15 +9,18 @@ próprios balões da conversa.
 
 1. O usuário clica em uma conversa na lista lateral do WhatsApp.
 2. A extensão passa a acompanhar somente essa conversa e os balões renderizados nela.
-3. Balões consecutivos do mesmo interlocutor são agrupados em turnos `Suspect` ou
-   `Innocent`, preservando seus IDs individuais.
+3. Cada balão é enviado como uma mensagem `Suspect` ou `Innocent`, preservando seu ID.
 4. Uma regra lexical em `triggers.js` pode acionar a IA automaticamente. O botão
    **Forçar IA** ignora essa pré-triagem e inicia a análise diretamente.
-5. O histórico de até 100 turnos é enviado para `POST /api/analyse_history`.
+5. As últimas 100 mensagens são enviadas para `POST /api/analyse_history_window6`.
+   A API cria janelas cronológicas de seis mensagens com passo 1 e usa o checkpoint
+   contextual retreinado da seed 62. Conversas menores que seis mensagens formam
+   uma única janela parcial.
 6. O Transformer retorna a probabilidade de Scam. Se o resultado for positivo, a
    extensão consulta o job assíncrono de explicabilidade.
-7. As mensagens pró-Scam recebem contorno vermelho e o trecho perigoso é realçado no
-   texto do balão.
+7. Os balões das janelas pró-Scam mais influentes recebem contorno vermelho. Dentro
+   de cada janela selecionada, a API testa a retirada de trechos de uma a cinco
+   palavras, recodifica o bloco alterado e realça o trecho pró-Scam mais influente.
 
 Nenhuma conversa é enviada apenas porque o WhatsApp foi aberto. A memória começa após
 um clique explícito na conversa e existe somente na aba atual.
@@ -88,8 +91,8 @@ captura ou a análise.
 
 Somente evidências pró-Scam são projetadas na conversa:
 
-- o turno influente pode abranger vários balões; todos recebem contorno vermelho;
-- apenas os caracteres referenciados por `dangerousSpan` recebem realce;
+- cada janela influente pode abranger até seis balões; todos recebem contorno vermelho;
+- o melhor trecho pró-Scam de cada janela é enviado em `dangerousSpan` e realçado;
 - marcas atuais usam contorno sólido;
 - marcas de uma versão anterior ficam tracejadas e esmaecidas;
 - conversas Ham e evidências pró-Ham não recebem marcação.

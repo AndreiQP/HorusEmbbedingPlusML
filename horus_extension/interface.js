@@ -75,13 +75,13 @@
                 description: "O Horus está classificando o risco da conversa completa."
             };
         }
-        if (/identificando trechos/.test(status)) {
+        if (/identificando janelas e palavras/.test(status)) {
             return {
                 phase: "explaining",
                 tone: "analysing",
                 symbol: "↻",
                 title: "Localizando evidências",
-                description: "A classificação terminou. Agora o Horus identifica mensagens e trechos influentes."
+                description: "A classificação terminou. Agora o Horus identifica janelas e trechos influentes."
             };
         }
         if (view.classification?.isScam) {
@@ -240,7 +240,7 @@
                     <section id="ic-horus-progress" class="horus-progress" hidden>
                         <div class="horus-step"><span class="horus-step__marker">1</span><div><strong>Conversa preparada</strong><small>Mensagens organizadas em ordem</small></div></div>
                         <div class="horus-step"><span class="horus-step__marker">2</span><div><strong>Classificando risco</strong><small>BGE + Transformer analisam a conversa</small></div></div>
-                        <div class="horus-step"><span class="horus-step__marker">3</span><div><strong>Localizando evidências</strong><small>Mensagens e trechos influentes</small></div></div>
+                        <div class="horus-step"><span class="horus-step__marker">3</span><div><strong>Localizando evidências</strong><small>Janelas e trechos influentes</small></div></div>
                     </section>
                     <section id="ic-horus-risk-card" class="horus-risk" hidden><span>Risco estimado</span><strong>0% Scam</strong></section>
                     <button id="ic-horus-analyse" class="horus-primary" type="button">Analisar agora</button>
@@ -361,7 +361,11 @@
             rank.textContent = `Evidência #${item.rank} · ${item.message.speaker}`;
             const quote = document.createElement("div");
             quote.className = "horus-evidence__quote";
-            quote.textContent = span ? `“${span.text}”` : "Mensagem influente sem trecho isolado";
+            quote.textContent = span ? `“${span.text}”` : (
+                result.explanationUnit === "window"
+                    ? "Janela influente; oclusão do bloco completo"
+                    : "Mensagem influente sem trecho isolado"
+            );
             const message = document.createElement("p");
             message.textContent = item.message.text;
             const action = document.createElement("button");
