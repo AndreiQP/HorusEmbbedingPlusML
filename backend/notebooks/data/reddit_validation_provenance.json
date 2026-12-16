@@ -1,0 +1,26 @@
+{
+  "source_prepared_parquet": "headnode:~/HorusEmbbedingPlusML/backend/experiment_results/bge_new_dataset/v1/datasets/dataset_validation/processed/messages_transformer/bge_chunks.parquet",
+  "selection": "dataset_origin == reddit_extracted",
+  "conversation_count": 92,
+  "labels": {
+    "Scam": 92,
+    "Ham": 0
+  },
+  "predictions": {
+    "models": 11,
+    "rows": 1012,
+    "threshold": 0.5
+  },
+  "source_sha256": {
+    "deliverables\\bge_v2_cache_snapshot_2026-12-08\\results\\bge_v2\\v1_transfer\\v1\\aggregates\\predictions.parquet": "683b1bcd416d2029e609ab290397df04f49b3f1edb4c7a719f374cdc7db22c61",
+    "deliverables\\bge_selected_models_snapshot_2026-12-10\\chronological_window_4_seed-62_validation.parquet": "b98de68204614535d21b41d64e062e441952a19f5c72a9a3f6732e62fca3027b",
+    "deliverables\\bge_selected_models_snapshot_2026-12-10\\chronological_window_5_seed-42_validation.parquet": "f99129806d068901958850c5d4dc703fb161e963d3194c7de60af7c76a06d8b0",
+    "deliverables\\bge_selected_models_snapshot_2026-12-10\\chronological_window_6_seed-62_validation.parquet": "d76f4247d81b3b58a7b34bb250e95f0f24a56804df446a8760e2c86b07c7b298",
+    "deliverables\\bge_selected_models_snapshot_2026-12-10\\chronological_window_8_seed-62_validation.parquet": "ee06be20f6e5846c54d2e7ee842bcbce2cba2b2b683d861a15a2be505a7402c7",
+    "deliverables\\bge_selected_models_snapshot_2026-12-10\\speaker_block_4_seed-62_validation.parquet": "b1be42435ddb7e7275e12b08442c4bfe0392f22e0a9a4ccfb040216e467ffa5d"
+  },
+  "cache_sha256": {
+    "reddit_validation_conversations.jsonl": "5c9ab30c95ce63de15d2f0fa68d6665d5709d39b41c83ebcc07628db23717f63",
+    "reddit_validation_predictions.parquet": "eeb95f7b3e479919954545267b72786acbc25da7b00056ddcdb9687aca6ffc89"
+  }
+}
