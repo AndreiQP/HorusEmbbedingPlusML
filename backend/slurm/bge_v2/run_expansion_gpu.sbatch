@@ -20,7 +20,10 @@ export HORUS_EXPERIMENT_ROOT="$HORUS_BGE_V2_ROOT/results"
 reps=(chronological_window_4 chronological_window_5 chronological_window_6 chronological_window_7 chronological_window_8 speaker_block_4 speaker_block_5 speaker_block_6 speaker_block_7 speaker_block_8)
 seeds=(42 52 62)
 task="${SLURM_ARRAY_TASK_ID:?}"
-if [[ "${HORUS_ACTION:?}" == cache-train || "$HORUS_ACTION" == cache-validation ]]; then
+if [[ "${HORUS_ACTION:?}" == smoke ]]; then
+  python -m machine_learning.bge_v2.expansion_study --run-root "$HORUS_BGE_V2_ROOT" \
+    --winner "${HORUS_WINNER_SUMMARY:?}" --shards "${HORUS_SHARDS:-16}" smoke
+elif [[ "$HORUS_ACTION" == cache-train || "$HORUS_ACTION" == cache-validation ]]; then
   shards="${HORUS_SHARDS:-16}"
   shard=$((task % shards))
   split=train

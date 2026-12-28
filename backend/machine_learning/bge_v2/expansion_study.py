@@ -187,6 +187,57 @@ def train(run_root: Path, representation: str, seed: int, winner: Path) -> Path:
     return result
 
 
+def smoke(run_root: Path, winner: Path, train_shards: int = 16,
+          validation_shards: int = 4) -> Path:
+    """Exercita BGE, split, treino curto e inferência sem criar checkpoint final."""
+    representation = "chronological_window_4"
+    _source_hash(run_root, "train")
+    _source_hash(run_root, "validation")
+    if not winner.is_file():
+        raise FileNotFoundError(winner)
+    train_path = cache_shard(run_root, representation, "train", 0, train_shards)
+    validation_path = cache_shard(run_root, representation, "validation", 0,
+                                  validation_shards)
+    smoke_root = run_root / "results/expansion_study/smoke"
+    marker = smoke_root / "complete.json"
+    inputs = {"train": sha256_file(train_path), "validation": sha256_file(validation_path),
+              "winner": sha256_file(winner)}
+    if marker.is_file():
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+        model = smoke_root / "models" / representation / "seed-42"
+        if (previous.get("status") == "passed" and previous.get("inputs_sha256") == inputs
+                and previous.get("external_predictions") == 16
+                and previous.get("model_sha256") == sha256_file(model / "model.pth")
+                and previous.get("predictions_sha256") == sha256_file(
+                    model / "predictions_validation.parquet")):
+            return marker
+        raise ValueError(f"Smoke concluído divergente: {marker}")
+    for split, path, per_class in (("train", train_path, 40),
+                                   ("validation", validation_path, 8)):
+        frame = pd.read_parquet(path)
+        subset = frame.groupby("label", group_keys=False).head(per_class)
+        if set(subset.label) != {0, 1} or len(subset) < 2 * per_class:
+            raise ValueError(f"Amostra smoke sem ambas as classes: {split}")
+        _atomic_parquet(smoke_root / "cache" / representation / f"{split}.parquet", subset)
+    os.environ["HORUS_BGE_V2_ROOT"] = str(run_root)
+    os.environ["HORUS_EXPANSION_STUDY"] = "1"
+    os.environ["HORUS_BGE_WINNER_CONFIG_PATH"] = str(winner)
+    os.environ["HORUS_EXPERIMENT_ROOT"] = str(smoke_root / "results")
+    os.environ["HORUS_BGE_V2_SMOKE_EPOCHS"] = "1"
+    model = train_context_transformer(representation, 42, output_root=smoke_root)
+    predictions = pd.read_parquet(model / "predictions_validation.parquet")
+    metrics = json.loads((model / "metrics.json").read_text(encoding="utf-8"))
+    if (len(predictions) != 16 or predictions.sample_id.nunique() != 16
+            or not predictions.probability_scam.between(0, 1).all()
+            or "validation" not in metrics.get("metrics", {})):
+        raise ValueError("Inferência smoke incompleta")
+    atomic_json(marker, {"status": "passed", "inputs_sha256": inputs,
+                         "external_predictions": len(predictions),
+                         "model_sha256": sha256_file(model / "model.pth"),
+                         "predictions_sha256": sha256_file(model / "predictions_validation.parquet")})
+    return marker
+
+
 def collect_metrics(run_root: Path) -> Path:
     root = run_root / "results/expansion_study"
     aggregate = root / "aggregates"
@@ -270,7 +321,7 @@ def main() -> None:
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--shards", type=int, default=16)
     parser.add_argument("--seed", type=int, choices=SEEDS)
-    parser.add_argument("action", choices=("cache-shard", "collect-cache", "train", "collect-metrics"))
+    parser.add_argument("action", choices=("cache-shard", "collect-cache", "train", "collect-metrics", "smoke"))
     args = parser.parse_args()
     if args.action == "cache-shard":
         result = cache_shard(args.run_root, args.representation, args.split, args.shard, args.shards)
@@ -278,6 +329,9 @@ def main() -> None:
         result = collect_cache(args.run_root, args.representation, args.split, args.shards)
     elif args.action == "train":
         result = train(args.run_root, args.representation, args.seed, args.winner)
+    elif args.action == "smoke":
+        result = smoke(args.run_root, args.winner, args.shards,
+                       int(os.environ.get("HORUS_VALIDATION_SHARDS", "4")))
     else:
         result = collect_metrics(args.run_root)
     print(result)

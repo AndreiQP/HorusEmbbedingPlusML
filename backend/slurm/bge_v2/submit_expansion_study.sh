@@ -8,13 +8,20 @@ SHARDS=16
 VALIDATION_SHARDS=4
 PARALLEL=4
 SUBMIT=0
+REUSE_PREPARED=0
+AFTER=''
 for arg in "$@"; do
   case "$arg" in
     --submit) SUBMIT=1 ;;
     --dry-run) SUBMIT=0 ;;
+    --reuse-prepared) REUSE_PREPARED=1 ;;
+    --after=*) AFTER="${arg#--after=}" ;;
     *) echo "Opção inválida: $arg" >&2; exit 2 ;;
   esac
 done
+if (( REUSE_PREPARED )) && [[ ! "$AFTER" =~ ^[0-9]+$ ]]; then
+  echo "--reuse-prepared exige --after=JOBID" >&2; exit 2
+fi
 mkdir -p "$PROJECT_ROOT/logs"
 if [[ ! -f "$SOURCE_ROOT/train.json" || ! -f "$SOURCE_ROOT/validation.json" ]]; then
   echo "Dataset expandido ainda não montado: $SOURCE_ROOT" >&2; exit 2
@@ -46,7 +53,12 @@ submit() {
   fi
 }
 cd "$PROJECT_ROOT"
-prepare="$(submit prepare "$cpu" '' '')"
+if (( REUSE_PREPARED )); then
+  test -f "$RUN_ROOT/dataset_manifest.json" || { echo "Preparação ausente" >&2; exit 2; }
+  prepare="$AFTER"
+else
+  prepare="$(submit prepare "$cpu" '' '')"
+fi
 canonical_train="$(submit canonical-train "$cpu" "0-$((SHARDS - 1))%$PARALLEL" "$prepare")"
 canonical_validation="$(submit canonical-validation "$cpu" "0-$((VALIDATION_SHARDS - 1))%$PARALLEL" "$prepare")"
 context_train="$(submit cache-train "$gpu" "0-$((10 * SHARDS - 1))%$PARALLEL" "$prepare")"

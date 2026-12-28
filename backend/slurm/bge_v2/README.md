@@ -32,6 +32,13 @@ O launcher agenda preparação CPU, cache canônico CPU, caches contextuais GPU,
 agregação de caches CPU, 33 treinos GPU e avaliação CPU. Usa até quatro L40S
 simultâneas nesta campanha, exclui `dl-01`, grava logs em `logs/%x-%j.{out,err}`
 e envia e-mails `BEGIN,END,FAIL`. O array anterior continua independente.
+Quando a preparação já estiver agendada, o smoke GPU pode depender dela. Ele
+codifica um shard de treino e outro externo de `chronological_window_4`, treina
+uma época em amostras de ambas as classes e verifica inferência e hashes. O job
+`run_expansion_followup.sbatch`, dependente por `afterany`, só submete a pipeline
+completa se o smoke terminar com `COMPLETED` e o marcador, o dataset e os
+checksums conferirem. Se falhar, o followup termina com erro sem deixar arrays
+com dependências impossíveis na fila.
 
 Esta execução usa **todos** os 41.913 registros de `train.json` e os 5.257 de
 `validation.json`. A conversão lê os JSONs em fluxo e copia os embeddings por
