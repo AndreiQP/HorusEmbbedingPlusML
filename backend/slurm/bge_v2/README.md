@@ -1,5 +1,38 @@
 # BGE com o dataset final do HorusDatasetPreparation
 
+## Expansão sintética: 51.913 conversas e 11 representações
+
+O namespace `backend/experiment_results/bge_expansion_v1` usa o candidato
+`~/HorusDatasetPreparation/data/generated_expansion_v1/final/`. O treino inclui
+51.913 conversas; os mesmos 5.257 IDs externos permanecem para avaliação.
+As representações são mensagens individuais, janelas cronológicas sobrepostas
+de 4–8 mensagens e blocos de 4–8 falas por interlocutor. Cada uma é treinada
+nas seeds 42, 52 e 62, com o split interno fixo de seed 42 e a configuração
+vencedora de `bge_new_dataset/v1`. Os resultados antigos não são alterados.
+
+Os caches contextuais são divididos em 16 shards de treino e quatro externos,
+com hash por shard e agregação que verifica todos os IDs. O cache canônico lê
+os vetores por mensagem do dataset; os outros dez codificam os blocos com BGE.
+Após o treino, a agregação exige 5.257 predições externas distintas por modelo
+e publica métricas gerais e por `dataset_origin`, com suporte, Ham/Scam,
+acurácia, F1, precisão, recall, PR-AUC e TP/TN/FP/FN. O notebook `bge_v2.ipynb`
+lê esse cache quando `complete.json` existir.
+
+No **headnode**, depois que os embeddings expandidos forem auditados e
+`assemble-expansion` produzir os dois JSONs finais, e depois de atualizar o
+código versionado do Windows no cluster:
+
+```bash
+cd ~/HorusEmbbedingPlusML
+bash backend/slurm/bge_v2/submit_expansion_study.sh --dry-run
+bash backend/slurm/bge_v2/submit_expansion_study.sh --submit
+```
+
+O launcher agenda preparação CPU, cache canônico CPU, caches contextuais GPU,
+agregação de caches CPU, 33 treinos GPU e avaliação CPU. Usa até quatro L40S
+simultâneas nesta campanha, exclui `dl-01`, grava logs em `logs/%x-%j.{out,err}`
+e envia e-mails `BEGIN,END,FAIL`. O array anterior continua independente.
+
 Esta execução usa **todos** os 41.913 registros de `train.json` e os 5.257 de
 `validation.json`. A conversão lê os JSONs em fluxo e copia os embeddings por
 mensagem já existentes. Ela rejeita ID duplicado, rótulo fora de Ham/Scam,

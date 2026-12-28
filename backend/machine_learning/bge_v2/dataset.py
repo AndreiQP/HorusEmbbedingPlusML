@@ -272,8 +272,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", type=Path, required=True)
     parser.add_argument("--run-root", type=Path, required=True)
+    parser.add_argument("--expected-train-count", type=int, default=DEFAULT_COUNTS["train"])
     args = parser.parse_args()
-    print(json.dumps(prepare(args.source_root, args.run_root), ensure_ascii=False, indent=2))
+    print(json.dumps(prepare(args.source_root, args.run_root,
+                             expected_counts={"train": args.expected_train_count,
+                                              "validation": DEFAULT_COUNTS["validation"]}),
+                     ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

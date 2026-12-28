@@ -88,6 +88,18 @@ def test_speaker_blocks_are_fixed_keep_remainders_and_return_to_timeline():
 
 
 @pytest.mark.parametrize("size", [4, 5, 6, 7, 8])
+def test_expansion_speaker_blocks_keep_interleaved_turns_and_remainders(size):
+    blocks = build_context_blocks(_conversation(22), f"speaker_block_{size}")
+    indices = [index for block in blocks for index in block.message_model_indices]
+    assert sorted(indices) == list(range(22))
+    assert all(len(block.message_model_indices) <= size for block in blocks)
+    assert all(len(set(block.speakers)) == 1 for block in blocks)
+    assert [block.first_model_index for block in blocks] == sorted(
+        block.first_model_index for block in blocks)
+    assert any(block.is_partial for block in blocks)
+
+
+@pytest.mark.parametrize("size", [4, 5, 6, 7, 8])
 def test_chronological_windows_have_stride_one(size):
     blocks = build_context_blocks(_conversation(10), f"chronological_window_{size}")
     assert len(blocks) == 10 - size + 1

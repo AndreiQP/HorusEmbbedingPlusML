@@ -295,21 +295,23 @@ def build_context_blocks(
     max_messages: int = MAX_ORIGINAL_MESSAGES,
 ) -> list[ContextBlock]:
     """Transforma a conversa em uma das sete representações canônicas."""
-    if representation not in REPRESENTATIONS:
+    if representation not in REPRESENTATIONS and representation not in {
+        f"speaker_block_{size}" for size in range(5, 9)
+    }:
         raise ValueError(f"Representação inválida: {representation}")
     turns = parse_conversation(conversation, max_turns=max_messages)
     groups: list[list[ConversationTurn]]
     expected_size = 1
     if representation == "canonical_message":
         groups = [[turn] for turn in turns]
-    elif representation == "speaker_block_4":
-        expected_size = 4
+    elif representation.startswith("speaker_block_"):
+        expected_size = int(representation.rsplit("_", 1)[1])
         groups = []
         for speaker in ("Suspect", "Innocent", "Unknown"):
             speaker_turns = [turn for turn in turns if turn.speaker == speaker]
             groups.extend(
-                speaker_turns[start:start + 4]
-                for start in range(0, len(speaker_turns), 4)
+                speaker_turns[start:start + expected_size]
+                for start in range(0, len(speaker_turns), expected_size)
             )
         groups.sort(key=lambda group: group[0].model_index)
     else:
@@ -552,12 +554,16 @@ def train_context_transformer(
     """Treina um Transformer contextual sem alterar o cache dos finalistas."""
     import torch
 
-    if representation == "canonical_message":
+    if representation == "canonical_message" and not os.environ.get("HORUS_EXPANSION_STUDY"):
         raise ValueError("canonical_message reutiliza os finalistas existentes")
     config = dict(FINALIST_CONFIG)
-    if os.environ.get("HORUS_BGE_V2_ROOT"):
-        from .hierarchical_perturbation import _finalist_summary
-        winner = _finalist_summary()["configuration"]
+    winner_path = os.environ.get("HORUS_BGE_WINNER_CONFIG_PATH")
+    if winner_path or os.environ.get("HORUS_BGE_V2_ROOT"):
+        if winner_path:
+            winner = json.loads(Path(winner_path).read_text(encoding="utf-8"))["configuration"]
+        else:
+            from .hierarchical_perturbation import _finalist_summary
+            winner = _finalist_summary()["configuration"]
         config.update({key: winner[key] for key in (
             "lr", "batch_size", "num_heads", "num_layers", "hidden_dim",
             "dropout", "optimizer", "weight_decay",
@@ -576,7 +582,9 @@ def train_context_transformer(
     metrics_path = destination / "metrics.json"
     if checkpoint.exists() and (destination / "predictions_validation.parquet").exists() and metrics_path.exists() and not force:
         previous = json.loads(metrics_path.read_text(encoding="utf-8"))
-        if previous.get("cache_fingerprints") == cache_fingerprints:
+        if (previous.get("cache_fingerprints") == cache_fingerprints
+                and all(previous.get("config", {}).get(key) == value
+                        for key, value in config.items())):
             return destination
     sequences, _, labels, ids, _ = load_context_cache(representation, "train", output_root=root)
     validation, _, validation_labels, validation_ids, _ = load_context_cache(

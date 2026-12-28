@@ -1233,6 +1233,85 @@ Compare a mesma seed e o mesmo ID. Os resultados externos são diagnósticos;
 o checkpoint operacional da API não é alterado por este notebook.
 """)
 
+md("""
+## 19. Expansão sintética: 11 representações × 3 seeds
+
+Treino novo com **51.913 conversas**, sem misturar os checkpoints anteriores.
+Cada representação usa o mesmo split interno estratificado (seed 42); as seeds
+42, 52 e 62 alteram a inicialização do treinamento. A validação externa mantém
+os **5.257 IDs completos**. As tabelas abaixo só aparecem quando a agregação
+confirma as 33 combinações. PR-AUC e ROC-AUC são indefinidas em fontes de uma
+só classe.
+""")
+
+code(r"""
+EXPANSION_ROOT = Path(os.environ.get(
+    'HORUS_BGE_EXPANSION_ROOT', REPO / 'backend/experiment_results/bge_expansion_v1'
+)).expanduser()
+EXPANSION_AGG = EXPANSION_ROOT / 'results/expansion_study/aggregates'
+expansion_complete = read_json(EXPANSION_AGG / 'complete.json')
+if expansion_complete:
+    for name, key in [('overall.csv','overall_sha256'), ('by_source.csv','by_source_sha256')]:
+        path = EXPANSION_AGG / name
+        actual = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        if actual != expansion_complete.get(key):
+            raise ValueError(f'Cache da expansão divergente: {path}')
+expansion_overall = read_csv(EXPANSION_AGG / 'overall.csv') if expansion_complete else pd.DataFrame()
+expansion_source = read_csv(EXPANSION_AGG / 'by_source.csv') if expansion_complete else pd.DataFrame()
+if not expansion_complete:
+    display(Markdown('**Expansão em andamento:** a agregação completa ainda não está disponível.'))
+else:
+    assert expansion_complete['models'] == 33
+    assert len(expansion_overall) == 66  # teste interno e externo por modelo
+    external = expansion_overall[expansion_overall.split.eq('validation')].copy()
+    assert len(external) == 33 and external.support.eq(5257).all()
+    columns = ['representation','seed','support','accuracy','f1_macro','f1_scam',
+               'precision_scam','recall_scam','pr_auc','TP','TN','FP','FN']
+    display(external[columns].sort_values(['representation','seed']).reset_index(drop=True))
+    fig, ax = plt.subplots(figsize=(12, 5))
+    sns.pointplot(data=external, x='representation', y='f1_macro', hue='seed',
+                  dodge=.35, markers='o', ax=ax)
+    ax.set(title='F1 macro externo: 11 representações e três seeds',
+           xlabel='', ylabel='F1 macro')
+    ax.tick_params(axis='x', rotation=35)
+    finish(fig)
+    internal = expansion_overall[expansion_overall.split.eq('test_internal')]
+    display(internal[columns].sort_values(['representation','seed']).reset_index(drop=True))
+""")
+
+code(r"""
+if expansion_complete:
+    source_external = expansion_source[expansion_source.split.eq('validation')].copy()
+    source_internal = expansion_source[expansion_source.split.eq('test_internal')].copy()
+    source_columns = ['representation','seed','dataset_origin','support','ham','scam',
+                      'accuracy','f1_macro','precision_scam','recall_scam','pr_auc',
+                      'TP','TN','FP','FN']
+    display(Markdown('### Validação externa por dataset'))
+    display(source_external[source_columns].sort_values(
+        ['representation','seed','dataset_origin']).reset_index(drop=True))
+    display(Markdown('### Teste interno por dataset'))
+    display(source_internal[source_columns].sort_values(
+        ['representation','seed','dataset_origin']).reset_index(drop=True))
+    for metric, title in [('accuracy','Acurácia'), ('recall_scam','Recall Scam')]:
+        view = source_external.pivot_table(index='dataset_origin',
+                   columns=['representation','seed'], values=metric)
+        fig, ax = plt.subplots(figsize=(16, max(4, .5*len(view))))
+        sns.heatmap(view, annot=True, fmt='.2f', cmap='Blues', vmin=0, vmax=1, ax=ax)
+        ax.set(title=f'{title} por dataset na validação externa', xlabel='', ylabel='Dataset')
+        finish(fig)
+    if 'selected_overall' in globals() and not selected_overall.empty:
+        old = selected_overall[selected_overall.split.eq('validation')][
+            ['representation','seed','f1_macro','accuracy','recall_scam']]
+        new = expansion_overall[expansion_overall.split.eq('validation')][
+            ['representation','seed','f1_macro','accuracy','recall_scam']]
+        paired = new.merge(old, on=['representation','seed'], suffixes=('_novo','_anterior'))
+        for metric in ('f1_macro','accuracy','recall_scam'):
+            paired[f'delta_{metric}'] = paired[f'{metric}_novo'] - paired[f'{metric}_anterior']
+        display(Markdown('### Comparação externa com os checkpoints contextuais anteriores'))
+        display(paired.round(4))
+        display(Markdown('O teste interno mudou com os 10.000 novos registros; esta diferença usa apenas a validação externa, que conserva os mesmos IDs.'))
+""")
+
 nb.metadata = {
     'kernelspec': {'display_name': 'Python 3', 'language': 'python', 'name': 'python3'},
     'language_info': {'name': 'python'},
