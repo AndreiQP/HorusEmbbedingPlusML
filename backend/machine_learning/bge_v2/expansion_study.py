@@ -210,6 +210,9 @@ def smoke(run_root: Path, winner: Path, train_shards: int = 16,
                 and previous.get("model_sha256") == sha256_file(model / "model.pth")
                 and previous.get("predictions_sha256") == sha256_file(
                     model / "predictions_validation.parquet")):
+            job_id = os.environ.get("SLURM_JOB_ID")
+            if job_id and previous.get("slurm_job_id") != job_id:
+                atomic_json(marker, {**previous, "slurm_job_id": job_id})
             return marker
         raise ValueError(f"Smoke concluído divergente: {marker}")
     for split, path, per_class in (("train", train_path, 40),
@@ -232,6 +235,7 @@ def smoke(run_root: Path, winner: Path, train_shards: int = 16,
             or "validation" not in metrics.get("metrics", {})):
         raise ValueError("Inferência smoke incompleta")
     atomic_json(marker, {"status": "passed", "inputs_sha256": inputs,
+                         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
                          "external_predictions": len(predictions),
                          "model_sha256": sha256_file(model / "model.pth"),
                          "predictions_sha256": sha256_file(model / "predictions_validation.parquet")})

@@ -10,20 +10,17 @@ set -euo pipefail
 cd "${HORUS_PROJECT_ROOT:?}"
 root="${HORUS_BGE_V2_ROOT:?}"
 smoke_job="${HORUS_SMOKE_JOB:?}"
-state="$(sacct -X -j "$smoke_job" -n -o State --parsable2 | head -1 | tr -d ' ')"
-if [[ "$state" != COMPLETED ]]; then
-  echo "Smoke $smoke_job não terminou com sucesso: $state" >&2
-  exit 1
-fi
-python3 - "$root" "${HORUS_WINNER_SUMMARY:?}" <<'PY'
+python3 - "$root" "${HORUS_WINNER_SUMMARY:?}" "$smoke_job" <<'PY'
 import hashlib, json, sys
 from pathlib import Path
 
-root, winner = map(Path, sys.argv[1:])
+root, winner = map(Path, sys.argv[1:3])
+smoke_job = sys.argv[3]
 smoke = root / "results/expansion_study/smoke"
 marker = json.loads((smoke / "complete.json").read_text(encoding="utf-8"))
 dataset = json.loads((root / "dataset_manifest.json").read_text(encoding="utf-8"))
-if (marker.get("status") != "passed" or marker.get("external_predictions") != 16
+if (marker.get("status") != "passed" or marker.get("slurm_job_id") != smoke_job
+        or marker.get("external_predictions") != 16
         or dataset["train"]["records"] != 51913
         or dataset["validation"]["records"] != 5257):
     raise ValueError("Smoke ou cobertura do dataset incompletos")
