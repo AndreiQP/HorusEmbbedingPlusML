@@ -88,13 +88,25 @@ def cache_shard(run_root: Path, representation: str, split: str, shard: int, sha
         frame = load_source_frame(split)
         frame = frame[frame.sample_id.map(lambda value: _selected(str(value), shard, shards))]
         encoder = load_bge_encoder(device="cuda")
+        pending = []
+
+        def flush_pending() -> None:
+            if not pending:
+                return
+            texts = [block.text for _, blocks in pending for block in blocks]
+            lookup = _encode_unique(encoder, texts, batch_size=32)
+            for record, blocks in pending:
+                vectors = np.stack([lookup[block.text] for block in blocks])
+                rows.append({"sample_id": str(record.sample_id), "label": int(record.label),
+                             "embeddings": json.dumps(vectors.tolist(), separators=(",", ":")),
+                             "neutral_embeddings": "[]"})
+            pending.clear()
+
         for record in frame.itertuples(index=False):
-            blocks = build_context_blocks(record.text, representation)
-            lookup = _encode_unique(encoder, [b.text for b in blocks], batch_size=32)
-            vectors = np.stack([lookup[b.text] for b in blocks])
-            rows.append({"sample_id": str(record.sample_id), "label": int(record.label),
-                         "embeddings": json.dumps(vectors.tolist(), separators=(",", ":")),
-                         "neutral_embeddings": "[]"})
+            pending.append((record, build_context_blocks(record.text, representation)))
+            if len(pending) >= 64:
+                flush_pending()
+        flush_pending()
     _atomic_parquet(path, pd.DataFrame(rows, columns=[
         "sample_id", "label", "embeddings", "neutral_embeddings"]))
     atomic_json(manifest_path, {"complete": True, "representation": representation,
